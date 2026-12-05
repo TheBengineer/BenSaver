@@ -30,9 +30,9 @@
 #define MAX_CHAIN       32
 #define MAX_SPIDERS     20
 #define MIN_SPIDERS     8
-#define PLANE_HALF      40.0f
-#define GRID_STEP       4.0f
-#define WEB_DEPTH       34.0f
+#define PLANE_HALF      22.0f
+#define GRID_STEP       2.0f
+#define WEB_DEPTH       22.0f
 #define GRAVITY         (-4.0f)
 #define DAMPING         0.985f
 #define SPRING_ITERS    6
@@ -43,11 +43,11 @@
 #define NODE_CAP        (MAX_NODES - 128)
 #define EDGE_CAP        (MAX_EDGES - 128)
 #define THREAD_CAP      (MAX_THREADS - 32)
-#define THREAD_BUDGET   70      /* most threads started in one cycle */
-#define THREAD_BASE     12      /* threads allowed right away, so the web starts out populated */
+#define THREAD_BUDGET   20      /* most threads started in one cycle */
+#define THREAD_BASE     4      /* threads allowed right away, so the web starts out populated */
 #define THREAD_RATE     0.1f    /* extra threads allowed per second: about one every 10 seconds */
 #define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
-#define DRAG_RADIUS     25.0f
+#define DRAG_RADIUS     12.0f
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
 #define FADE_SECS       3.0f
 #define PI_F            3.14159265f
@@ -466,7 +466,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
     }
     srand(seed);
-    if (spiders <= 0) spiders = MIN_SPIDERS + randi(MAX_SPIDERS - MIN_SPIDERS + 1);
+    if (spiders <= 0) spiders = 3;
     if (spiders > MAX_SPIDERS) spiders = MAX_SPIDERS;
 
     InitWindow(1280, 720, "Tron Spiders");
@@ -501,9 +501,9 @@ int main(int argc, char **argv) {
         /* slow orbit with a gentle bob, always above the plane looking into the web */
         float rt = (float)GetTime();
         float ang = rt * 0.035f + 0.3f * sinf(rt * 0.011f);
-        float radius = 62.0f;
-        cam.position = V3(radius * cosf(ang), 24.0f + 6.0f * sinf(rt * 0.07f), radius * sinf(ang));
-        cam.target = V3(0, -6, 0);
+        float radius = 36.0f;
+        cam.position = V3(radius * cosf(ang), 14.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
+        cam.target = V3(0, -4, 0);
 
         BeginDrawing();
         ClearBackground((Color){ 4, 8, 14, 255 });
