@@ -68,6 +68,8 @@ typedef struct {
     Vector3 foot[4], foot_from[4], foot_goal[4];
     float step[4];         /* 0..1 while a leg is lifting; 1 = planted */
     int next_group;        /* which diagonal pair steps next */
+    float pitch;           /* body tilt, radians; positive dips the head toward the thread */
+    float spin;            /* 0..1, builds with recent commits and decays; drives the sway */
 } Spider;
 
 static Node   g_nodes[MAX_NODES];
@@ -128,6 +130,11 @@ static int thread_allowed(void) {
     float allowed = THREAD_BASE + THREAD_RATE * g_time;
     if (allowed > THREAD_BUDGET) allowed = THREAD_BUDGET;
     return g_cycle_threads < (int)allowed;
+}
+
+/* time until the next commit: often a few seconds, sometimes a quick burst */
+static float next_commit_delay(void) {
+    return randf(0, 1) < 0.3f ? randf(0.4f, 1.2f) : randf(2.0f, 4.0f);
 }
 
 /* ---------- spiders ---------- */
@@ -207,7 +214,8 @@ static void spider_commit(Spider *s) {
     int top = add_node(V3(s->pos.x + randf(-0.3f, 0.3f), 0, s->pos.z + randf(-0.3f, 0.3f)), 1);
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
-    s->timer = randf(2.0f, 3.5f);
+    s->timer = next_commit_delay();
+    s->spin = fminf(1.0f, s->spin + 0.4f);
     /* planned length reached: start a new thread if the limit allows, else keep growing this one */
     if (t->count >= t->target_len && thread_allowed()) spider_finish(s);
     else if (t->count >= MAX_CHAIN - 1) spider_finish(s);
@@ -255,6 +263,11 @@ static void update_legs(Spider *s, float dt) {
 }
 
 static void spider_update(Spider *s, float dt) {
+    /* tilt the head down while working; spin builds with commits and fades when idle */
+    float tilt_target = (s->state == S_WORK) ? 0.35f : 0.0f;
+    s->pitch += (tilt_target - s->pitch) * clampf(dt * 3.0f, 0, 1);
+    s->spin *= clampf(1.0f - dt * 0.8f, 0, 1);
+
     if (s->state == S_WALK) {
         Vector3 d = V3(s->target.x - s->pos.x, 0, s->target.z - s->pos.z);
         float dist = sqrtf(d.x * d.x + d.z * d.z);
@@ -358,13 +371,22 @@ static void draw_cross(Vector3 c, float s, Color col) {
     DrawLine3D(V3(c.x, c.y, c.z - s), V3(c.x, c.y, c.z + s), col);
 }
 
-/* wireframe octahedron, rotated around Y by heading h */
-static void draw_oct(Vector3 c, float h, float sx, float sy, float sz, Color col) {
+/* a body-local point -> world: roll about the forward axis, pitch about the side axis, then heading */
+static Vector3 body_point(Vector3 l, float roll, float pitch, float h, Vector3 c) {
+    float cr = cosf(roll), sr = sinf(roll);
+    float x1 = l.x * cr - l.y * sr, y1 = l.x * sr + l.y * cr, z1 = l.z;
+    float cp = cosf(pitch), sp = sinf(pitch);
+    float y2 = y1 * cp - z1 * sp, z2 = z1 * cp + y1 * sp;
     float cs = cosf(h), sn = sinf(h);
+    return V3(c.x + x1 * cs + z2 * sn, c.y + y2, c.z - x1 * sn + z2 * cs);
+}
+
+/* wireframe octahedron at body point c, with the same roll, pitch and heading as the body */
+static void draw_oct(Vector3 c, float roll, float pitch, float h, float sx, float sy, float sz, Color col) {
     Vector3 loc[6] = { { sx, 0, 0 }, { -sx, 0, 0 }, { 0, sy, 0 }, { 0, -sy, 0 }, { 0, 0, sz }, { 0, 0, -sz } };
     Vector3 w[6];
     for (int i = 0; i < 6; i++)
-        w[i] = V3(c.x + loc[i].x * cs + loc[i].z * sn, c.y + loc[i].y, c.z - loc[i].x * sn + loc[i].z * cs);
+        w[i] = body_point(loc[i], roll, pitch, h, c);
     static const int eq[4] = { 0, 4, 1, 5 };
     for (int i = 0; i < 4; i++) {
         DrawLine3D(w[eq[i]], w[eq[(i + 1) % 4]], col);
@@ -432,8 +454,12 @@ static void draw_spiders(void) {
         Vector3 f = V3(sinf(h), 0, cosf(h));
         Vector3 sd = V3(cosf(h), 0, -sinf(h));
         Vector3 c = V3(s->pos.x, 1.2f, s->pos.z);
-        draw_oct(V3(c.x - f.x * 1.5f, c.y, c.z - f.z * 1.5f), h, 1.0f, 0.9f, 1.3f, body);  /* abdomen */
-        draw_oct(V3(c.x + f.x * 1.0f, c.y, c.z + f.z * 1.0f), h, 0.6f, 0.5f, 0.6f, body);  /* head */
+        float roll = s->spin * 0.15f * sinf(g_time * 5.0f + i);   /* sways more as it commits faster */
+        float pitch = s->pitch;
+        Vector3 abd = body_point(V3(0, 0, -1.5f), roll, pitch, h, c);
+        Vector3 head = body_point(V3(0, 0, 1.0f), roll, pitch, h, c);
+        draw_oct(abd, roll, pitch, h, 1.0f, 0.9f, 1.3f, body);    /* abdomen */
+        draw_oct(head, roll, pitch, h, 0.6f, 0.5f, 0.6f, body);   /* head */
         for (int k = 0; k < 4; k++) {
             float side = (k & 1) ? 1.0f : -1.0f;
             float along = (k < 2) ? 1.0f : -1.0f;
