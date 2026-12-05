@@ -46,6 +46,7 @@
 #define THREAD_BUDGET   20      /* most threads started in one cycle */
 #define THREAD_BASE     1      /* threads allowed right away, so the web starts out populated */
 #define THREAD_RATE     0.01f    /* extra threads allowed per second: about one every 100 seconds */
+#define THREAD_MIN      4       /* lower bound: at least this many threads are always allowed */
 #define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
 #define DRAG_RADIUS     12.0f
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
@@ -128,6 +129,7 @@ static int new_thread(int top) {
 /* thread pacing: a small starting allowance, then a steady trickle, capped per cycle */
 static int thread_allowed(void) {
     float allowed = THREAD_BASE + THREAD_RATE * g_time;
+    if (allowed < THREAD_MIN) allowed = THREAD_MIN;
     if (allowed > THREAD_BUDGET) allowed = THREAD_BUDGET;
     return g_cycle_threads < (int)allowed;
 }
