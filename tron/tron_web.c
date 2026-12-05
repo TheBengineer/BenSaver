@@ -27,7 +27,7 @@
 #define MAX_NODES       8192
 #define MAX_EDGES       16384
 #define MAX_THREADS     2048
-#define MAX_CHAIN       16
+#define MAX_CHAIN       32
 #define MAX_SPIDERS     20
 #define MIN_SPIDERS     8
 #define PLANE_HALF      40.0f
@@ -192,7 +192,7 @@ static void spider_finish(Spider *s) {
 /* one commit: the whole thread drops by a link, and a new node goes in at the top */
 static void spider_commit(Spider *s) {
     Thread *t = &g_threads[s->thread];
-    float L = randf(1.2f, 1.6f);
+    float L = randf(0.6f, 0.9f);
     if (g_nodes[t->nodes[0]].p.y - L < -WEB_DEPTH + 1.0f) {   /* no room left to drop */
         spider_finish(s);
         return;
@@ -208,7 +208,10 @@ static void spider_commit(Spider *s) {
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
     s->timer = randf(2.0f, 3.5f);
-    if (t->count >= t->target_len || t->count >= MAX_CHAIN - 1) spider_finish(s);
+    /* planned length reached: start a new thread if the limit allows, else keep growing this one */
+    if (t->count >= t->target_len && thread_allowed()) spider_finish(s);
+    else if (t->count >= MAX_CHAIN - 1) spider_finish(s);
+    else if (t->count >= t->target_len) t->target_len = t->count + 1;
 }
 
 static void update_legs(Spider *s, float dt) {
