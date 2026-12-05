@@ -32,7 +32,7 @@
 #define MIN_SPIDERS     8
 #define PLANE_HALF      22.0f
 #define GRID_STEP       2.0f
-#define WEB_DEPTH       60.0f
+#define WEB_DEPTH       100.0f
 #define GRAVITY         (-4.0f)
 #define DAMPING         0.985f
 #define SPRING_ITERS    6
@@ -85,6 +85,7 @@ typedef struct {
     int resume;            /* open thread this spider is walking to, or -1 */
     int prev;              /* thread it last left, for drag strands */
     float carry;           /* energy carried to the next thread */
+    int force_new;         /* idle with nothing open: start a new thread even past the pace */
 } Spider;
 
 static Node   g_nodes[MAX_NODES];
@@ -194,7 +195,15 @@ static void spider_go_open(Spider *s) {
         float score = dx * dx + dz * dz - 4.0f * t->energy;   /* nearby and energetic wins */
         if (score < bd) { bd = score; best = i; }
     }
-    if (best < 0) {                          /* nothing open: wait */
+    if (best < 0) {                          /* nothing open: start a new thread, within the hard cap */
+        if (g_cycle_threads < THREAD_BUDGET && g_nthreads < THREAD_CAP) {
+            s->force_new = 1;
+            s->resume = -1;
+            s->drag_from = -1;
+            s->target = random_plane_point();
+            s->state = S_WALK;
+            return;
+        }
         s->state = S_IDLE;
         return;
     }
@@ -232,7 +241,9 @@ static void spider_arrive(Spider *s) {
         s->state = S_WORK;
         return;
     }
-    if (!thread_allowed()) {                 /* another spider took the last slot */
+    int may_new = thread_allowed() || (s->force_new && g_cycle_threads < THREAD_BUDGET);
+    s->force_new = 0;
+    if (!may_new) {                          /* another spider took the last slot */
         s->drag_from = -1;
         spider_go_open(s);
         return;
