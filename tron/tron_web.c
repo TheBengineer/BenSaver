@@ -624,7 +624,7 @@ int main(int argc, char **argv) {
 
     InitWindow(win_w, win_h, "Tron Spiders");
     if (fullscreen) ToggleBorderlessWindowed();   /* desktop-sized, no display mode change */
-    SetTargetFPS(60);
+    SetTargetFPS(30);   /* 30 keeps the screensaver light; the motion is slow enough for it */
 
     init_web(spiders);
     float cycle_t = 0;   /* seconds into the current cycle */
