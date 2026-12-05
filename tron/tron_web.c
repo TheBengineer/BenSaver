@@ -52,10 +52,21 @@
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
 #define FADE_SECS       3.0f
 #define PI_F            3.14159265f
+#define ENERGY_CAP      12.0f   /* most energy one thread's bead can hold */
+#define ENERGY_FAST     0.35f   /* commit timer multiplier when a commit is fed by energy */
+#define CARRY_CHANCE    0.5f    /* chance a leaving spider takes energy along */
 
 typedef struct { Vector3 p, pp; int pinned; float born; } Node;
 typedef struct { int a, b; float rest; } Edge;
-typedef struct { int nodes[MAX_CHAIN]; int count; int target_len; int owner; } Thread;  /* nodes[count-1] is the top; owner -1 = open */
+typedef struct {
+    int nodes[MAX_CHAIN];
+    int count;
+    int target_len;
+    int owner;             /* spider working it, or -1 when open */
+    int links;             /* strands joining this thread to others */
+    float energy;          /* green energy bead at the top; spends one unit per fast commit */
+    float flow;            /* 0..1 phase of energy dots climbing the thread */
+} Thread;  /* nodes[count-1] is the top */
 
 enum { S_WALK, S_WORK, S_IDLE };
 
@@ -72,6 +83,8 @@ typedef struct {
     float pitch;           /* body tilt, radians; positive dips the head toward the thread */
     float spin;            /* 0..1, builds with recent commits and decays; drives the sway */
     int resume;            /* open thread this spider is walking to, or -1 */
+    int prev;              /* thread it last left, for drag strands */
+    float carry;           /* energy carried to the next thread */
 } Spider;
 
 static Node   g_nodes[MAX_NODES];
@@ -124,6 +137,9 @@ static int new_thread(int top) {
     t->count = 1;
     t->target_len = 30 + randi(31);
     t->owner = -1;
+    t->links = 0;
+    t->energy = 0;
+    t->flow = 0;
     g_cycle_threads++;
     return g_nthreads++;
 }
@@ -153,6 +169,13 @@ static Vector3 leg_ideal(const Spider *s, int k) {
               s->pos.z + sd.z * side * 2.4f + f.z * along * 1.8f);
 }
 
+/* a spider hands its carried energy to the thread it has just reached */
+static void deposit(Spider *s, int ti) {
+    Thread *t = &g_threads[ti];
+    t->energy = fminf(ENERGY_CAP, t->energy + s->carry);
+    s->carry = 0;
+}
+
 /* an open thread still has room to drop one more link */
 static int thread_has_room(const Thread *t) {
     return t->count < MAX_CHAIN - 1 && g_nodes[t->nodes[0]].p.y - 1.0f > -WEB_DEPTH + 1.0f;
@@ -168,7 +191,8 @@ static void spider_go_open(Spider *s) {
         if (t->owner >= 0 || !thread_has_room(t)) continue;
         Vector3 top = g_nodes[t->nodes[t->count - 1]].p;
         float dx = top.x - s->pos.x, dz = top.z - s->pos.z;
-        if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; best = i; }
+        float score = dx * dx + dz * dz - 4.0f * t->energy;   /* nearby and energetic wins */
+        if (score < bd) { bd = score; best = i; }
     }
     if (best < 0) {                          /* nothing open: wait */
         s->state = S_IDLE;
@@ -202,6 +226,7 @@ static void spider_arrive(Spider *s) {
     if (s->resume >= 0) {                    /* walked to an open thread: resume it */
         s->thread = s->resume;
         s->resume = -1;
+        deposit(s, s->thread);
         s->drag_from = -1;
         s->timer = next_commit_delay();
         s->state = S_WORK;
@@ -215,6 +240,7 @@ static void spider_arrive(Spider *s) {
     int top = add_node(V3(s->pos.x, 0, s->pos.z), 1);   /* the spider hands over the plane node */
     s->thread = new_thread(top);
     g_threads[s->thread].owner = (int)(s - g_spiders);
+    deposit(s, s->thread);
 
     if (s->drag_from >= 0) {                             /* join the strand to the old thread */
         Vector3 a = g_nodes[s->drag_from].p;
@@ -225,6 +251,8 @@ static void spider_arrive(Spider *s) {
         int mid = add_node(m, 0);
         add_edge(s->drag_from, mid);
         add_edge(mid, top);
+        g_threads[s->prev].links++;          /* the strand joins two threads */
+        g_threads[s->thread].links++;
         s->drag_from = -1;
     }
     s->timer = randf(0.5f, 1.5f);
@@ -235,6 +263,9 @@ static void spider_finish(Spider *s) {
     Thread *t = &g_threads[s->thread];
     int top = t->nodes[t->count - 1];   /* stays pinned on the plane: the spider hands it over */
     t->owner = -1;                           /* open again: another spider may resume it */
+    s->prev = s->thread;
+    s->carry = (randf(0, 1) < CARRY_CHANCE) ? t->energy * 0.5f : 0.0f;   /* sometimes takes energy along */
+    t->energy -= s->carry;
     s->thread = -1;
     spider_next_target(s, top);
 }
@@ -258,6 +289,10 @@ static void spider_commit(Spider *s) {
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
     s->timer = next_commit_delay();
+    if (t->energy >= 1.0f) {                 /* fed by the bead: commit quickly */
+        t->energy -= 1.0f;
+        s->timer *= ENERGY_FAST;
+    }
     s->spin = fminf(1.0f, s->spin + 0.35f);
     /* planned length reached: start a new thread if the limit allows, else keep growing this one */
     if (t->count >= t->target_len && thread_allowed()) spider_finish(s);
@@ -392,6 +427,12 @@ static void physics_step(float dt) {
 
 static void sim_step(float dt) {
     for (int i = 0; i < g_nspiders; i++) spider_update(&g_spiders[i], dt);
+    /* energy gathers in each thread, faster for larger and more linked threads; dots climb it */
+    for (int i = 0; i < g_nthreads; i++) {
+        Thread *t = &g_threads[i];
+        t->energy = fminf(ENERGY_CAP, t->energy + (0.03f * t->count + 0.4f * t->links) * dt);
+        t->flow = fmodf(t->flow + dt * (0.15f + 0.02f * t->count), 1.0f);
+    }
     for (int i = 0; i < 3; i++) physics_step(dt / 3.0f);
     g_time += dt;
 }
@@ -521,6 +562,30 @@ static void draw_spiders(void) {
     }
 }
 
+/* green energy: a bead at each thread's top, dots climbing the thread, and a dot on carrying spiders */
+static void draw_energy(void) {
+    Color green = { 80, 255, 140, 230 };
+    for (int i = 0; i < g_nthreads; i++) {
+        Thread *t = &g_threads[i];
+        if (t->energy < 0.2f || t->count < 2) continue;
+        Vector3 top = g_nodes[t->nodes[t->count - 1]].p;
+        float r = 0.15f + 0.12f * sqrtf(t->energy);
+        draw_oct(top, 0, 0, 0, r, r, r, green);            /* the bead at the top */
+        for (int k = 0; k < 2; k++) {                       /* energy climbing from bottom to top */
+            float u = fmodf(t->flow + 0.5f * k, 1.0f) * (t->count - 1);
+            int lo = (int)u;
+            if (lo > t->count - 2) lo = t->count - 2;
+            float fr = u - lo;
+            Vector3 a = g_nodes[t->nodes[lo]].p, b = g_nodes[t->nodes[lo + 1]].p;
+            draw_cross(Vector3Lerp(a, b, fr), 0.22f, green);
+        }
+    }
+    for (int i = 0; i < g_nspiders; i++) {
+        Spider *s = &g_spiders[i];
+        if (s->carry > 0.05f) draw_cross(V3(s->pos.x, 2.4f, s->pos.z), 0.3f, green);
+    }
+}
+
 /* ---------- main ---------- */
 
 int main(int argc, char **argv) {
@@ -584,6 +649,7 @@ int main(int argc, char **argv) {
         draw_plane();
         draw_web();
         draw_spiders();
+        draw_energy();
         EndBlendMode();
         EndMode3D();
         if (fade > 0)
