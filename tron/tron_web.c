@@ -44,8 +44,8 @@
 #define EDGE_CAP        (MAX_EDGES - 128)
 #define THREAD_CAP      (MAX_THREADS - 32)
 #define THREAD_BUDGET   20      /* most threads started in one cycle */
-#define THREAD_BASE     4      /* threads allowed right away, so the web starts out populated */
-#define THREAD_RATE     0.1f    /* extra threads allowed per second: about one every 10 seconds */
+#define THREAD_BASE     1      /* threads allowed right away, so the web starts out populated */
+#define THREAD_RATE     0.01f    /* extra threads allowed per second: about one every 100 seconds */
 #define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
 #define DRAG_RADIUS     12.0f
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
@@ -215,7 +215,7 @@ static void spider_commit(Spider *s) {
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
     s->timer = next_commit_delay();
-    s->spin = fminf(1.0f, s->spin + 0.4f);
+    s->spin = fminf(1.0f, s->spin + 0.35f);
     /* planned length reached: start a new thread if the limit allows, else keep growing this one */
     if (t->count >= t->target_len && thread_allowed()) spider_finish(s);
     else if (t->count >= MAX_CHAIN - 1) spider_finish(s);
@@ -266,7 +266,7 @@ static void spider_update(Spider *s, float dt) {
     /* tilt the head down while working; spin builds with commits and fades when idle */
     float tilt_target = (s->state == S_WORK) ? 0.35f : 0.0f;
     s->pitch += (tilt_target - s->pitch) * clampf(dt * 3.0f, 0, 1);
-    s->spin *= clampf(1.0f - dt * 0.8f, 0, 1);
+    s->spin *= clampf(1.0f - dt * 0.25f, 0, 1);
 
     if (s->state == S_WALK) {
         Vector3 d = V3(s->target.x - s->pos.x, 0, s->target.z - s->pos.z);
@@ -454,7 +454,7 @@ static void draw_spiders(void) {
         Vector3 f = V3(sinf(h), 0, cosf(h));
         Vector3 sd = V3(cosf(h), 0, -sinf(h));
         Vector3 c = V3(s->pos.x, 1.2f, s->pos.z);
-        float roll = s->spin * 0.15f * sinf(g_time * 5.0f + i);   /* sways more as it commits faster */
+        float roll = s->spin * 0.3f * sinf(g_time * 5.0f + i);   /* sways more as it commits faster */
         float pitch = s->pitch;
         Vector3 abd = body_point(V3(0, 0, -1.5f), roll, pitch, h, c);
         Vector3 head = body_point(V3(0, 0, 1.0f), roll, pitch, h, c);
