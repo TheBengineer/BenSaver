@@ -55,7 +55,7 @@
 
 typedef struct { Vector3 p, pp; int pinned; float born; } Node;
 typedef struct { int a, b; float rest; } Edge;
-typedef struct { int nodes[MAX_CHAIN]; int count; int target_len; } Thread;  /* nodes[count-1] is the top */
+typedef struct { int nodes[MAX_CHAIN]; int count; int target_len; int owner; } Thread;  /* nodes[count-1] is the top; owner -1 = open */
 
 enum { S_WALK, S_WORK, S_IDLE };
 
@@ -71,6 +71,7 @@ typedef struct {
     int next_group;        /* which diagonal pair steps next */
     float pitch;           /* body tilt, radians; positive dips the head toward the thread */
     float spin;            /* 0..1, builds with recent commits and decays; drives the sway */
+    int resume;            /* open thread this spider is walking to, or -1 */
 } Spider;
 
 static Node   g_nodes[MAX_NODES];
@@ -122,6 +123,7 @@ static int new_thread(int top) {
     t->nodes[0] = top;
     t->count = 1;
     t->target_len = 30 + randi(31);
+    t->owner = -1;
     g_cycle_threads++;
     return g_nthreads++;
 }
@@ -151,11 +153,40 @@ static Vector3 leg_ideal(const Spider *s, int k) {
               s->pos.z + sd.z * side * 2.4f + f.z * along * 1.8f);
 }
 
+/* an open thread still has room to drop one more link */
+static int thread_has_room(const Thread *t) {
+    return t->count < MAX_CHAIN - 1 && g_nodes[t->nodes[0]].p.y - 1.0f > -WEB_DEPTH + 1.0f;
+}
+
+/* idle spider: walk to the nearest open thread and resume working on it */
+static void spider_go_open(Spider *s) {
+    int me = (int)(s - g_spiders);
+    int best = -1;
+    float bd = 1e30f;
+    for (int i = 0; i < g_nthreads; i++) {
+        Thread *t = &g_threads[i];
+        if (t->owner >= 0 || !thread_has_room(t)) continue;
+        Vector3 top = g_nodes[t->nodes[t->count - 1]].p;
+        float dx = top.x - s->pos.x, dz = top.z - s->pos.z;
+        if (dx * dx + dz * dz < bd) { bd = dx * dx + dz * dz; best = i; }
+    }
+    if (best < 0) {                          /* nothing open: wait */
+        s->state = S_IDLE;
+        return;
+    }
+    Vector3 top = g_nodes[g_threads[best].nodes[g_threads[best].count - 1]].p;
+    g_threads[best].owner = me;
+    s->resume = best;
+    s->drag_from = -1;
+    s->target = V3(top.x, 0, top.z);
+    s->state = S_WALK;
+}
+
 /* after finishing a thread: walk to the next one, dragging a strand if chosen */
 static void spider_next_target(Spider *s, int top) {
     s->drag_from = -1;
-    if (!thread_allowed()) {                 /* over the thread limit for now: wait */
-        s->state = S_IDLE;
+    if (!thread_allowed()) {                 /* over the thread limit: resume an open thread instead */
+        spider_go_open(s);
         return;
     }
     if (top >= 0 && randf(0, 1) < DRAG_CHANCE) {
@@ -168,13 +199,22 @@ static void spider_next_target(Spider *s, int top) {
 }
 
 static void spider_arrive(Spider *s) {
+    if (s->resume >= 0) {                    /* walked to an open thread: resume it */
+        s->thread = s->resume;
+        s->resume = -1;
+        s->drag_from = -1;
+        s->timer = next_commit_delay();
+        s->state = S_WORK;
+        return;
+    }
     if (!thread_allowed()) {                 /* another spider took the last slot */
         s->drag_from = -1;
-        s->state = S_IDLE;
+        spider_go_open(s);
         return;
     }
     int top = add_node(V3(s->pos.x, 0, s->pos.z), 1);   /* the spider hands over the plane node */
     s->thread = new_thread(top);
+    g_threads[s->thread].owner = (int)(s - g_spiders);
 
     if (s->drag_from >= 0) {                             /* join the strand to the old thread */
         Vector3 a = g_nodes[s->drag_from].p;
@@ -194,6 +234,7 @@ static void spider_arrive(Spider *s) {
 static void spider_finish(Spider *s) {
     Thread *t = &g_threads[s->thread];
     int top = t->nodes[t->count - 1];   /* stays pinned on the plane: the spider hands it over */
+    t->owner = -1;                           /* open again: another spider may resume it */
     s->thread = -1;
     spider_next_target(s, top);
 }
@@ -291,8 +332,10 @@ static void spider_update(Spider *s, float dt) {
     } else if (s->state == S_WORK) {
         s->timer -= dt;
         if (s->timer <= 0.0f) spider_commit(s);
-    } else if (thread_allowed()) {   /* idle spider: go look for a new thread */
+    } else if (thread_allowed()) {   /* idle spider: start a new thread, or resume an open one */
         spider_next_target(s, -1);
+    } else {
+        spider_go_open(s);
     }
     update_legs(s, dt);
 }
@@ -303,6 +346,7 @@ static void spider_init(Spider *s) {
     s->heading = randf(-PI_F, PI_F);
     s->thread = -1;
     s->drag_from = -1;
+    s->resume = -1;
     s->target = random_plane_point();
     s->state = S_WALK;
     for (int k = 0; k < 4; k++) {
