@@ -2,11 +2,15 @@
  * tron_web.c - Tron-style spiders weaving a hanging web, drawn as vector lines.
  *
  * The plane (y = 0) is a glowing grid that spiders walk on. Threads hang below it.
- * Each thread is pinned to the plane where its spider arrived, then grows a node every
- * few seconds. Spiders sometimes branch a new thread off an existing node, or merge two
- * threads together, like commits and branches in git.
+ * A spider works a thread from the top: each commit adds a node on the plane at the
+ * spider's position and the whole thread drops one link. When a spider walks to a new
+ * thread it can drag a sagging strand behind it, which joins the old thread to the new one.
  *
- * Fabric: nodes are verlet points, edges are springs, plane anchors are pinned.
+ * Each cycle lasts CYCLE_SECS. A fixed budget limits how many threads are started per
+ * cycle. Near the end the screen fades to black, the web restarts from a fresh
+ * pre-generated state, and it fades back in.
+ *
+ * Fabric: nodes are verlet points, edges are springs, and the plane anchors are pinned.
  *
  * Build: see Makefile. Keys: ESC quits.
  * Flags: --seed N  --spiders N  --hud  --fullscreen  --seconds N  --shot FILE
@@ -20,39 +24,47 @@
 #include <string.h>
 #include <time.h>
 
-#define MAX_NODES    8192
-#define MAX_EDGES     16384
-#define MAX_THREADS   2048
-#define MAX_SPIDERS   20
-#define MIN_SPIDERS   8
-#define PLANE_HALF    40.0f
-#define GRID_STEP     4.0f
-#define WEB_DEPTH     34.0f
-#define GRAVITY       (-4.0f)
-#define DAMPING       0.985f
-#define SPRING_ITERS  6
-#define SUBSTEPS      3
-#define SPIDER_SPEED  4.0f
-#define PREGEN_SECS   40.0f
-#define SIM_DT        (1.0f / 30.0f)
-#define NODE_CAP      (MAX_NODES - 128)
-#define EDGE_CAP      (MAX_EDGES - 128)
-#define THREAD_CAP    (MAX_THREADS - 32)
-#define PI_F          3.14159265f
+#define MAX_NODES       8192
+#define MAX_EDGES       16384
+#define MAX_THREADS     2048
+#define MAX_CHAIN       16
+#define MAX_SPIDERS     20
+#define MIN_SPIDERS     8
+#define PLANE_HALF      40.0f
+#define GRID_STEP       4.0f
+#define WEB_DEPTH       34.0f
+#define GRAVITY         (-4.0f)
+#define DAMPING         0.985f
+#define SPRING_ITERS    6
+#define SUBSTEPS        3
+#define SPIDER_SPEED    4.0f
+#define PREGEN_SECS     40.0f
+#define SIM_DT          (1.0f / 30.0f)
+#define NODE_CAP        (MAX_NODES - 128)
+#define EDGE_CAP        (MAX_EDGES - 128)
+#define THREAD_CAP      (MAX_THREADS - 32)
+#define THREAD_BUDGET   70      /* most threads started in one cycle */
+#define THREAD_BASE     12      /* threads allowed right away, so the web starts out populated */
+#define THREAD_RATE     0.1f    /* extra threads allowed per second: about one every 10 seconds */
+#define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
+#define DRAG_RADIUS     25.0f
+#define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
+#define FADE_SECS       3.0f
+#define PI_F            3.14159265f
 
 typedef struct { Vector3 p, pp; int pinned; float born; } Node;
 typedef struct { int a, b; float rest; } Edge;
-typedef struct { int tail; int len; int target_len; } Thread;
+typedef struct { int nodes[MAX_CHAIN]; int count; int target_len; } Thread;  /* nodes[count-1] is the top */
 
-enum { S_WALK, S_WORK };
+enum { S_WALK, S_WORK, S_IDLE };
 
 typedef struct {
     Vector3 pos, target;
     float heading;
     int state;
     int thread;            /* thread being worked, or -1 */
-    int pending;           /* node to branch from once we arrive, or -1 */
-    float timer;           /* seconds until the next commit (node) */
+    int drag_from;         /* node a strand is trailing from while walking, or -1 */
+    float timer;           /* seconds until the next commit */
     Vector3 foot[4], foot_from[4], foot_goal[4];
     float step[4];         /* 0..1 while a leg is lifting; 1 = planted */
     int next_group;        /* which diagonal pair steps next */
@@ -62,7 +74,7 @@ static Node   g_nodes[MAX_NODES];
 static Edge   g_edges[MAX_EDGES];
 static Thread g_threads[MAX_THREADS];
 static Spider g_spiders[MAX_SPIDERS];
-static int    g_nnodes, g_nedges, g_nthreads, g_nspiders;
+static int    g_nnodes, g_nedges, g_nthreads, g_nspiders, g_cycle_threads;
 static float  g_time;
 
 /* ---------- helpers ---------- */
@@ -75,6 +87,12 @@ static int   leg_group(int k) { return (k == 0 || k == 3) ? 0 : 1; }  /* diagona
 
 static Vector3 random_plane_point(void) {
     return V3(randf(-PLANE_HALF + 3, PLANE_HALF - 3), 0, randf(-PLANE_HALF + 3, PLANE_HALF - 3));
+}
+
+static Vector3 random_plane_point_near(Vector3 c, float r) {
+    float ang = randf(0, 2 * PI_F), dist = randf(6.0f, r);
+    return V3(clampf(c.x + cosf(ang) * dist, -PLANE_HALF + 3, PLANE_HALF - 3), 0,
+              clampf(c.z + sinf(ang) * dist, -PLANE_HALF + 3, PLANE_HALF - 3));
 }
 
 /* ---------- web graph ---------- */
@@ -95,12 +113,21 @@ static void add_edge(int a, int b) {
     e->rest = Vector3Distance(g_nodes[a].p, g_nodes[b].p);
 }
 
-static int new_thread(int tail) {
+/* starts a thread with a pinned top node; counts against the cycle budget */
+static int new_thread(int top) {
     Thread *t = &g_threads[g_nthreads];
-    t->tail = tail;
-    t->len = 1;
+    t->nodes[0] = top;
+    t->count = 1;
     t->target_len = 4 + randi(7);
+    g_cycle_threads++;
     return g_nthreads++;
+}
+
+/* thread pacing: a small starting allowance, then a steady trickle, capped per cycle */
+static int thread_allowed(void) {
+    float allowed = THREAD_BASE + THREAD_RATE * g_time;
+    if (allowed > THREAD_BUDGET) allowed = THREAD_BUDGET;
+    return g_cycle_threads < (int)allowed;
 }
 
 /* ---------- spiders ---------- */
@@ -115,78 +142,73 @@ static Vector3 leg_ideal(const Spider *s, int k) {
               s->pos.z + sd.z * side * 2.4f + f.z * along * 1.8f);
 }
 
-static void spider_choose_anchor(Spider *s) {
-    s->target = random_plane_point();
-    s->pending = -1;
+/* after finishing a thread: walk to the next one, dragging a strand if chosen */
+static void spider_next_target(Spider *s, int top) {
+    s->drag_from = -1;
+    if (!thread_allowed()) {                 /* over the thread limit for now: wait */
+        s->state = S_IDLE;
+        return;
+    }
+    if (top >= 0 && randf(0, 1) < DRAG_CHANCE) {
+        s->drag_from = top;
+        s->target = random_plane_point_near(s->pos, DRAG_RADIUS);
+    } else {
+        s->target = random_plane_point();
+    }
     s->state = S_WALK;
 }
 
 static void spider_arrive(Spider *s) {
-    if (s->pending >= 0) {
-        /* branch: hang a new thread from an existing node and start working on it */
-        int from = s->pending;
-        s->pending = -1;
-        Vector3 bp = g_nodes[from].p;
-        float y = clampf(bp.y - randf(1.3f, 1.9f), -WEB_DEPTH, 0);
-        int n = add_node(V3(bp.x + randf(-1, 1), y, bp.z + randf(-1, 1)), 0);
-        add_edge(from, n);
-        s->thread = new_thread(n);
-    } else {
-        /* new thread: the spider leaves its last node on the plane, pinned */
-        int a = add_node(V3(s->pos.x, 0, s->pos.z), 1);
-        s->thread = new_thread(a);
+    if (!thread_allowed()) {                 /* another spider took the last slot */
+        s->drag_from = -1;
+        s->state = S_IDLE;
+        return;
     }
-    s->timer = randf(1.0f, 2.5f);
+    int top = add_node(V3(s->pos.x, 0, s->pos.z), 1);   /* the spider hands over the plane node */
+    s->thread = new_thread(top);
+
+    if (s->drag_from >= 0) {                             /* join the strand to the old thread */
+        Vector3 a = g_nodes[s->drag_from].p;
+        Vector3 b = g_nodes[top].p;
+        float sag = 1.0f + 0.3f * Vector3Distance(a, b);
+        Vector3 m = V3((a.x + b.x) * 0.5f, clampf((a.y + b.y) * 0.5f - sag, -WEB_DEPTH + 1, 0),
+                       (a.z + b.z) * 0.5f);
+        int mid = add_node(m, 0);
+        add_edge(s->drag_from, mid);
+        add_edge(mid, top);
+        s->drag_from = -1;
+    }
+    s->timer = randf(0.5f, 1.5f);
     s->state = S_WORK;
 }
 
 static void spider_finish(Spider *s) {
-    int my_tail = g_threads[s->thread].tail;
+    Thread *t = &g_threads[s->thread];
+    int top = t->nodes[t->count - 1];   /* stays pinned on the plane: the spider hands it over */
     s->thread = -1;
-    float r = randf(0, 1);
-
-    if (r < 0.55f) {                       /* new thread somewhere else on the plane */
-        spider_choose_anchor(s);
-        return;
-    }
-    if (r < 0.85f) {                       /* branch off a node deeper in the web */
-        for (int tries = 0; tries < 8; tries++) {
-            int k = randi(g_nnodes);
-            float y = g_nodes[k].p.y;
-            if (y < -1.5f && y > -WEB_DEPTH + 4.0f) {
-                s->pending = k;
-                s->target = V3(g_nodes[k].p.x, 0, g_nodes[k].p.z);
-                s->state = S_WALK;
-                return;
-            }
-        }
-        spider_choose_anchor(s);
-        return;
-    }
-    /* merge: link this thread's tail to the nearest other thread's tail, if one is close */
-    int best = -1;
-    float bd = 18.0f;
-    for (int i = 0; i < g_nthreads; i++) {
-        int t = g_threads[i].tail;
-        if (t == my_tail) continue;
-        float d = Vector3Distance(g_nodes[my_tail].p, g_nodes[t].p);
-        if (d < bd) { bd = d; best = t; }
-    }
-    if (best >= 0) add_edge(my_tail, best);
-    spider_choose_anchor(s);
+    spider_next_target(s, top);
 }
 
+/* one commit: the whole thread drops by a link, and a new node goes in at the top */
 static void spider_commit(Spider *s) {
     Thread *t = &g_threads[s->thread];
-    Vector3 tp = g_nodes[t->tail].p;
-    Vector3 np = V3(tp.x + randf(-0.9f, 0.9f), clampf(tp.y - randf(1.2f, 1.8f), -WEB_DEPTH, 0),
-                    tp.z + randf(-0.9f, 0.9f));
-    int n = add_node(np, 0);
-    add_edge(t->tail, n);
-    t->tail = n;
-    t->len++;
+    float L = randf(1.2f, 1.6f);
+    if (g_nodes[t->nodes[0]].p.y - L < -WEB_DEPTH + 1.0f) {   /* no room left to drop */
+        spider_finish(s);
+        return;
+    }
+    int old_top = t->nodes[t->count - 1];
+    g_nodes[old_top].pinned = 0;
+    for (int i = 0; i < t->count; i++) {
+        Node *n = &g_nodes[t->nodes[i]];
+        n->p.y -= L;
+        n->pp.y -= L;
+    }
+    int top = add_node(V3(s->pos.x + randf(-0.3f, 0.3f), 0, s->pos.z + randf(-0.3f, 0.3f)), 1);
+    add_edge(old_top, top);
+    t->nodes[t->count++] = top;
     s->timer = randf(2.0f, 3.5f);
-    if (t->len >= t->target_len || np.y <= -WEB_DEPTH + 0.01f) spider_finish(s);
+    if (t->count >= t->target_len || t->count >= MAX_CHAIN - 1) spider_finish(s);
 }
 
 static void update_legs(Spider *s, float dt) {
@@ -248,9 +270,11 @@ static void spider_update(Spider *s, float dt) {
             s->pos.z = s->target.z;
             spider_arrive(s);
         }
-    } else {
+    } else if (s->state == S_WORK) {
         s->timer -= dt;
         if (s->timer <= 0.0f) spider_commit(s);
+    } else if (thread_allowed()) {   /* idle spider: go look for a new thread */
+        spider_next_target(s, -1);
     }
     update_legs(s, dt);
 }
@@ -260,14 +284,15 @@ static void spider_init(Spider *s) {
     s->pos = random_plane_point();
     s->heading = randf(-PI_F, PI_F);
     s->thread = -1;
-    s->pending = -1;
+    s->drag_from = -1;
+    s->target = random_plane_point();
+    s->state = S_WALK;
     for (int k = 0; k < 4; k++) {
         s->foot[k] = leg_ideal(s, k);
         s->foot_goal[k] = s->foot[k];
         s->foot_from[k] = s->foot[k];
         s->step[k] = 1.0f;
     }
-    spider_choose_anchor(s);
 }
 
 /* ---------- fabric physics ---------- */
@@ -310,7 +335,7 @@ static void sim_step(float dt) {
 }
 
 static void init_web(int nspiders) {
-    g_nnodes = g_nedges = g_nthreads = 0;
+    g_nnodes = g_nedges = g_nthreads = g_cycle_threads = 0;
     g_time = 0;
     g_nspiders = nspiders;
     for (int i = 0; i < nspiders; i++) spider_init(&g_spiders[i]);
@@ -377,11 +402,29 @@ static void draw_web(void) {
     }
 }
 
+/* the strand a walking spider drags behind it: sags between its old node and the spider */
+static void draw_drag(const Spider *s) {
+    if (s->state != S_WALK || s->drag_from < 0) return;
+    Vector3 a = g_nodes[s->drag_from].p;
+    Vector3 b = V3(s->pos.x, 1.0f, s->pos.z);
+    float sag = 0.25f * Vector3Distance(a, b) + 0.5f;
+    Color col = { 200, 240, 255, 210 };
+    Vector3 prev = a;
+    for (int i = 1; i <= 16; i++) {
+        float u = i / 16.0f;
+        Vector3 p = Vector3Lerp(a, b, u);
+        p.y -= sag * 4.0f * u * (1.0f - u);
+        DrawLine3D(prev, p, col);
+        prev = p;
+    }
+}
+
 static void draw_spiders(void) {
     Color body = { 255, 150, 40, 255 };
     Color legc = { 255, 210, 110, 255 };
     for (int i = 0; i < g_nspiders; i++) {
         Spider *s = &g_spiders[i];
+        draw_drag(s);
         float h = s->heading;
         Vector3 f = V3(sinf(h), 0, cosf(h));
         Vector3 sd = V3(cosf(h), 0, -sinf(h));
@@ -428,6 +471,7 @@ int main(int argc, char **argv) {
     SetTargetFPS(60);
 
     init_web(spiders);
+    float cycle_t = 0;   /* seconds into the current cycle */
 
     Camera3D cam = { 0 };
     cam.fovy = 50.0f;
@@ -436,8 +480,20 @@ int main(int argc, char **argv) {
 
     while (!WindowShouldClose()) {
         float dt = fminf(GetFrameTime(), 0.05f);
-        if (web_full()) init_web(spiders);   /* start a fresh web once the cap is reached */
+        if (web_full()) init_web(spiders);   /* safety valve; the thread budget normally stops this first */
         sim_step(dt);
+        cycle_t += dt;
+
+        /* fade to black over the last few seconds, restart while black, fade back in */
+        float fade = 0;
+        if (cycle_t > CYCLE_SECS - FADE_SECS)
+            fade = (cycle_t - (CYCLE_SECS - FADE_SECS)) / FADE_SECS;
+        if (cycle_t >= CYCLE_SECS) {
+            init_web(spiders);
+            cycle_t = 0;
+            fade = 1;
+        }
+        if (cycle_t < FADE_SECS) fade = fmaxf(fade, 1.0f - cycle_t / FADE_SECS);
 
         /* slow orbit with a gentle bob, always above the plane looking into the web */
         float rt = (float)GetTime();
@@ -455,8 +511,12 @@ int main(int argc, char **argv) {
         draw_spiders();
         EndBlendMode();
         EndMode3D();
+        if (fade > 0)
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
+                          (Color){ 0, 0, 0, (unsigned char)(255 * clampf(fade, 0, 1)) });
         if (show_hud) {
-            DrawText(TextFormat("nodes %d | threads %d | spiders %d", g_nnodes, g_nthreads, g_nspiders),
+            DrawText(TextFormat("nodes %d | threads %d/%d | spiders %d | cycle %.0fs",
+                                g_nnodes, g_cycle_threads, THREAD_BUDGET, g_nspiders, cycle_t),
                      10, 10, 18, (Color){ 120, 220, 255, 255 });
             DrawFPS(10, 34);
         }
