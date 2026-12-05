@@ -27,12 +27,12 @@
 #define MAX_NODES       8192
 #define MAX_EDGES       16384
 #define MAX_THREADS     2048
-#define MAX_CHAIN       32
+#define MAX_CHAIN       96
 #define MAX_SPIDERS     20
 #define MIN_SPIDERS     8
 #define PLANE_HALF      22.0f
 #define GRID_STEP       2.0f
-#define WEB_DEPTH       22.0f
+#define WEB_DEPTH       60.0f
 #define GRAVITY         (-4.0f)
 #define DAMPING         0.985f
 #define SPRING_ITERS    6
@@ -44,8 +44,8 @@
 #define EDGE_CAP        (MAX_EDGES - 128)
 #define THREAD_CAP      (MAX_THREADS - 32)
 #define THREAD_BUDGET   20      /* most threads started in one cycle */
-#define THREAD_BASE     1      /* threads allowed right away, so the web starts out populated */
-#define THREAD_RATE     0.01f    /* extra threads allowed per second: about one every 100 seconds */
+#define THREAD_BASE     4      /* threads allowed right away, so the web starts out populated */
+#define THREAD_RATE     0.02f    /* extra threads allowed per second: about one every 100 seconds */
 #define THREAD_MIN      4       /* lower bound: at least this many threads are always allowed */
 #define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
 #define DRAG_RADIUS     12.0f
@@ -121,7 +121,7 @@ static int new_thread(int top) {
     Thread *t = &g_threads[g_nthreads];
     t->nodes[0] = top;
     t->count = 1;
-    t->target_len = 4 + randi(7);
+    t->target_len = 30 + randi(31);
     g_cycle_threads++;
     return g_nthreads++;
 }
@@ -529,9 +529,9 @@ int main(int argc, char **argv) {
         /* slow orbit with a gentle bob, always above the plane looking into the web */
         float rt = (float)GetTime();
         float ang = rt * 0.035f + 0.3f * sinf(rt * 0.011f);
-        float radius = 36.0f;
-        cam.position = V3(radius * cosf(ang), 14.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
-        cam.target = V3(0, -4, 0);
+        float radius = 48.0f;
+        cam.position = V3(radius * cosf(ang), 22.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
+        cam.target = V3(0, -16, 0);
 
         BeginDrawing();
         ClearBackground((Color){ 4, 8, 14, 255 });
