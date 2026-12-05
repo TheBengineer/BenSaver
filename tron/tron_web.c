@@ -13,7 +13,8 @@
  * Fabric: nodes are verlet points, edges are springs, and the plane anchors are pinned.
  *
  * Build: see Makefile. Keys: ESC quits.
- * Flags: --seed N  --spiders N  --hud  --fullscreen  --seconds N  --shot FILE
+ * Flags: --seed N  --spiders N  --hud  --windowed  --size WxH  --seconds N  --shot FILE
+ * Fullscreen (borderless, at desktop size) is the default; --windowed opens a window instead.
  */
 
 #include "raylib.h"
@@ -601,7 +602,8 @@ static void draw_energy(void) {
 
 int main(int argc, char **argv) {
     unsigned int seed = (unsigned int)time(NULL);
-    int spiders = 0, show_hud = 0, fullscreen = 0;
+    int spiders = 0, show_hud = 0, fullscreen = 1;   /* fullscreen unless --windowed */
+    int win_w = 1280, win_h = 720;
     float max_seconds = 0;
     const char *shot = NULL;
 
@@ -612,13 +614,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--hud")) show_hud = 1;
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
+        else if (!strcmp(argv[i], "--windowed")) fullscreen = 0;
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc)
+            sscanf(argv[++i], "%dx%d", &win_w, &win_h);
     }
     srand(seed);
     if (spiders <= 0) spiders = 3;
     if (spiders > MAX_SPIDERS) spiders = MAX_SPIDERS;
 
-    InitWindow(1280, 720, "Tron Spiders");
-    if (fullscreen) ToggleFullscreen();
+    InitWindow(win_w, win_h, "Tron Spiders");
+    if (fullscreen) ToggleBorderlessWindowed();   /* desktop-sized, no display mode change */
     SetTargetFPS(60);
 
     init_web(spiders);
@@ -649,7 +654,10 @@ int main(int argc, char **argv) {
         /* slow orbit with a gentle bob, always above the plane looking into the web */
         float rt = (float)GetTime();
         float ang = rt * 0.035f + 0.3f * sinf(rt * 0.011f);
-        float radius = 48.0f;
+        /* keep the whole plane in view on any shape of screen: fovy is vertical, so narrow
+           windows (portrait, 4:3, ...) need the camera pulled back to fit the width */
+        float aspect = (float)GetScreenWidth() / (float)fmaxf(1.0f, (float)GetScreenHeight());
+        float radius = 48.0f * fmaxf(1.0f, 1.5f / aspect);
         cam.position = V3(radius * cosf(ang), 22.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
         cam.target = V3(0, -16, 0);
 
@@ -666,11 +674,13 @@ int main(int argc, char **argv) {
         if (fade > 0)
             DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
                           (Color){ 0, 0, 0, (unsigned char)(255 * clampf(fade, 0, 1)) });
-        if (show_hud) {
+        if (show_hud) {   /* text scales with the window height */
+            int fs = GetScreenHeight() / 40;
+            int m = fs / 2;
             DrawText(TextFormat("nodes %d | threads %d/%d | spiders %d | cycle %.0fs",
                                 g_nnodes, g_cycle_threads, THREAD_BUDGET, g_nspiders, cycle_t),
-                     10, 10, 18, (Color){ 120, 220, 255, 255 });
-            DrawFPS(10, 34);
+                     m, m, fs, (Color){ 120, 220, 255, 255 });
+            DrawFPS(m, m + fs + 4);
         }
         if (shot && rt > 3.0f) {
             TakeScreenshot(shot);

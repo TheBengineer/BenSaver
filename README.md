@@ -49,8 +49,8 @@ and point the Makefile at it with `RAYLIB=/path/to/prefix`.
 ```bash
 cd tron
 make
-./tron_web                       # windowed, random 8-20 spiders
-./tron_web --spiders 12 --seed 7 --hud --fullscreen
+./tron_web                       # fullscreen, 3 spiders by default
+./tron_web --spiders 12 --seed 7 --hud
 ```
 
-Flags: `--seed N`, `--spiders N`, `--hud`, `--fullscreen`, `--seconds N`, `--shot FILE`.
+Fullscreen (borderless, at desktop size) is the default. Flags: `--windowed`, `--size WxH` (with `--windowed`), `--seed N`, `--spiders N`, `--hud`, `--seconds N`, `--shot FILE`.
