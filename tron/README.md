@@ -64,3 +64,15 @@ other desktops.
 - `screensaver.sh`: fullscreen launcher used by the idle trigger
 - `idle_saver.py`: idle detection and start/stop
 - `iconify.py`: minimizes or restores windows by class (Xlib, via ctypes)
+
+## Lock key (LXQt)
+
+LXQt's lock shortcut used to call `xdg-screensaver lock`, which needs xscreensaver. After
+xscreensaver is removed, point the shortcut at logind instead. Edit the two `Exec=` lines
+that say `xdg-screensaver, lock` in `~/.config/lxqt/globalkeyshortcuts.conf` to:
+
+```
+Exec=loginctl, lock-session
+```
+
+Then log out and back in so LXQt reloads the shortcuts.
