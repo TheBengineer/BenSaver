@@ -51,6 +51,15 @@ python3 tron/idle_saver.py                  # 5 minutes (default)
 python3 tron/idle_saver.py --idle-seconds 120
 ```
 
+The saver stays off while audio is playing, so a film or music with no input does not start
+it. The check reads PulseAudio/PipeWire (`pactl`): any app with a sound stream that is not
+paused counts as playing. The Claude app and `ALSA plug-in [onair]` are ignored by default,
+since they make sounds without you watching anything. To change the list, pass
+`--ignore-app NAME` (repeatable), which replaces the default list. If a sound starts while
+the saver is running, it stops.
+
+This does not see silent video. A muted or sound-less video will not keep the saver off.
+
 `screensaver.sh` runs `tron_web` fullscreen. While it runs, it pauses the desktop's
 `pcmanfm-qt` window and minimizes the Claude and qterminal windows (`iconify.py`), and it
 restores all of them when the saver stops. Those two window names are specific to the
