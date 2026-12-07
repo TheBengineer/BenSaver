@@ -15,11 +15,18 @@ in `scene.h`:
   fishing villages, ports and shipyards on the coast, forest camps inland, population up the
   rivers, river-mouth warehouses, and an industrial revolution on the rapids where coal or ore is
   found. Phase 2 (3 minutes): coal plants, hydro dams at river choke points, and transmission lines;
-  cities grow only into spare power. Source: `scene_grid.c`.
+  cities grow only into spare power. Phase 3 (2.5 minutes): the country keeps growing while storms,
+  floods, droughts, heatwaves, coal fires, river floods, wildfires and earthquakes test the grid.
+  Throughout: mines on the pockets, farms on flat land, sawmills in the forests, roads that upgrade
+  to highways and rail, laid by surveyors who search from both ends (forest, slope and rivers cost more)
+  and a crew that builds the path where the two trails meet, freight between producers and consumers, a capital with a bank that lends to
+  the utility, batteries and interconnectors, price per good, residents who object to smoke, and a
+  planner for every business that orders capacity from a forecast of its own need. Source:
+  `scene_grid.c`.
 
 Without `--scene`, a random scene is picked at boot. As a screensaver (`screensaver.sh` passes
 `--screensaver`), the scene also changes at random when a run finishes. Each run is fully
-fresh: tron about 10 minutes, turing 4 minutes, life 10 minutes, grid 5.5 minutes, then fade to black.
+fresh: tron about 10 minutes, turing 4 minutes, life 10 minutes, grid 8 minutes, then fade to black.
 
 ## Install
 
