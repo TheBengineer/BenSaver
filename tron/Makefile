@@ -7,7 +7,7 @@ CFLAGS  += -I$(RAYLIB)/include
 LDFLAGS += -L$(RAYLIB)/lib
 LDLIBS  += -lraylib -lGL -lm -lpthread -ldl -lrt -lX11
 
-SRCS = main.c scene_tron.c scene_turing.c scene_life.c
+SRCS = main.c scene_tron.c scene_turing.c scene_life.c scene_grid.c
 HDRS = scene.h
 
 tron_web: $(SRCS) $(HDRS)

@@ -22,5 +22,6 @@ extern int g_opt_spiders;
 extern const Scene scene_tron;
 extern const Scene scene_turing;
 extern const Scene scene_life;
+extern const Scene scene_grid;
 
 #endif
