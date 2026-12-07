@@ -2130,7 +2130,7 @@ static void draw_grid(float t) {
         float ax, ay, bx, by;
         node_xy(E[e].a, &ax, &ay);
         node_xy(E[e].b, &bx, &by);
-        Color lc = E[e].down ? (Color){ 230, 60, 60, 255 } : E[e].inter ? (Color){ 120, 255, 200, 255 } : (Color){ 255, 210, 63, 255 };
+        Color lc = E[e].down ? (Color){ 230, 60, 60, 255 } : E[e].inter ? (Color){ 120, 255, 200, 255 } : (Color){ 150, 220, 255, 255 };
         DrawLineEx((Vector2){ CX(ax), CY(ay) }, (Vector2){ CX(ax + (bx - ax) * E[e].p), CY(ay + (by - ay) * E[e].p) },
                    1.6f * ks, lc);
     }
