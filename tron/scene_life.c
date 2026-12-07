@@ -27,6 +27,7 @@
 #define VENT_RED    300.0f         /* red added per tick at a vent at full strength (was 30: ten times stronger) */
 #define NVENTS      32             /* red vents: stepping stones across the void (was 64) */
 #define VENT_PERIOD 20.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase (was 60) */
+#define VENT_DUTY   0.3f           /* fraction of each pulse a vent is on; the rest it is fully off so its site can collapse */
 #define SEED_EVERY  20             /* ticks between random newcomers */
 #define SEED_FRACTION 0.05f        /* newcomers only while the grid is this empty */
 #define DISPERSE_R  3              /* a child lands on an empty cell within this many cells of its parent */
@@ -43,7 +44,7 @@
 #define INTAKE      0.2f           /* fraction of the ground's colour drawn into the bag each tick, for eaten colours */
 #define TM_GROUPS   12             /* like-recipe groups in the treemap; the rest of the organisms is one more tile */
 #define TM_SUB      6              /* populations shown inside each group; the rest of the group is one more tile */
-#define START_FRACTION 0.01f      /* sparse random start, placed after the terrain warm-up */
+#define START_FRACTION 0.01f      /* sparse random start, placed on the starting terrain */
 #define TERRAIN_MAX 120.0f         /* the starting terrain: noise scaled to 0..this per channel */
 #define TERRAIN_CELLS 5.0f         /* noise features across the grid width */
 #define SCENE_SECS  600.0f
@@ -275,10 +276,13 @@ static void world_tick(void) {
         g_ground[x][1] += SOURCE_EDGE;
         g_ground[(GH - 1) * GW + x][2] += SOURCE_EDGE;
     }
-    /* vents: each pulses on and off slowly, on a sine of its own phase */
+    /* vents: each pulses on and off slowly, on a sine of its own phase. The sine is cut at a
+       threshold so the vent is fully off for (1 - VENT_DUTY) of each pulse. */
     float t_sec = g_tick * TICK_SECS;
+    const float th = sinf(3.14159265f * (0.5f - VENT_DUTY));   /* sine level where the pulse turns on */
     for (int v = 0; v < NVENTS; v++) {
-        float on = 0.5f * (1.0f + sinf(2.0f * 3.14159265f * t_sec / VENT_PERIOD + g_vent_phase[v]));
+        float s = sinf(2.0f * 3.14159265f * t_sec / VENT_PERIOD + g_vent_phase[v]);
+        float on = clampf((s - th) / (1.0f - th), 0.0f, 1.0f);
         g_ground[g_vents[v]][0] += VENT_RED * on;
     }
 

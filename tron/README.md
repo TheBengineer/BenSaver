@@ -10,7 +10,7 @@ in `scene.h`:
   with the camera following the head; the bottom strip is the tape. Plan: `docs/scenes/turing-machine.md`.
 - **life**: genetic life on a pixel grid. Red, green and blue material diffuses over the
   ground; organisms take colours in, convert them to energy, release waste, divide and mutate.
-  The side panel lists the populations. Plan: `docs/scenes/genetic-life.md`.
+  The side panel lists the populations. Design notes: `docs/scenes/genetic-life.md`.
 
 Without `--scene`, a random scene is picked at boot. As a screensaver (`screensaver.sh` passes
 `--screensaver`), the scene also changes at random when a run finishes. Each run is fully

@@ -1,7 +1,7 @@
 # Scene: genetic life
 
-Status: **built and running locally** (`tron/scene_life.c`). Opus review feedback is folded in
-below. See [progress](#progress).
+Status: **built and running** (`tron/scene_life.c`), tuned with 60 s runs. Opus review feedback is
+folded in below. See [progress](#progress).
 
 ## What it shows
 
@@ -41,10 +41,10 @@ Each pixel holds R, G, B amounts (0 to 255). Each tick:
 
 - **Sources:** green is added along the top row (3 per tick per pixel), blue along the bottom row
   (3 per tick per pixel). Red comes from 32 random vents. Each vent pulses on and off: its
-  strength is a sine over a 20 s period, with its own random phase, between 0 and 300 per tick.
+  strength is a sine over a 20 s period, with its own random phase. It is on for 30% of each period
+  and fully off for the rest, with a peak of 300 per tick while on.
 - **Diffusion:** green and blue move toward the average of their four neighbours at rate 0.15; red
-  spreads faster, at 0.24. The grid
-  edge reflects (no neighbour there).
+  spreads faster, at 0.24. The grid edge reflects (no neighbour there).
 - **Decay:** green and blue lose 0.2% per tick; red loses 0.1% per tick (red fades more slowly).
 
 ## Organisms
@@ -92,9 +92,10 @@ Each tick, for each organism (random order; organisms born this tick sit it out)
 
 Organisms do not move on their own; they spread by dispersal, so colonies grow outwards.
 
-Mutation at division: each channel changes with probability 0.01 (`MUT_RATE`), by a random amount
-scaled up by 2 (`MUT_SCALE`): fewer mutations, but bigger ones. A change that breaks viability is
-undone, and a change to any channel starts a new population.
+Mutation at division: each gene changes with probability 0.01 (`MUT_RATE`), by a random step scaled
+up by 2 (`MUT_SCALE`): fewer mutations, but bigger ones. Steps are up to ±0.2 for each selector,
+±0.5 for each amount, ±0.06 for efficiency, ±0.2 for pass-through and ±2 for `divide_at`. A mutation
+that breaks viability is undone, and a change to any gene starts a new population.
 
 Density is limited by energy and by random death, not by neighbours. Without a crowding rule the
 population can fill most of the grid within seconds of the start (see the tuning notes).
@@ -111,7 +112,7 @@ not lineage; several populations may share a colour.
 ## Seeding
 
 The scene starts at time zero. The ground is fractal value noise: each of R, G and B is a smooth
-hills-and-valleys map (4 octaves, scaled to 0 to 120), with no warm-up. The starting organisms are
+hills-and-valleys map (4 octaves, squared and scaled to 0 to 120, so most ground is low), with no warm-up. The starting organisms are
 1% of pixels, all copies of one random ancestor with each channel jittered by 1% of its range, so
 the start has little variation. Newcomers appear every 20 ticks while fewer than 5% of pixels hold
 an organism, as random genomes. If the screen has no organisms at all, three random organisms are
@@ -128,7 +129,7 @@ spawned, so the world never stays dead.
   stored by cell; the cell is their identity.
 - Display: the colour buffer is uploaded to one texture per frame and drawn scaled with point
   sampling. Organisms are drawn as rectangles only where alive.
-- Species recount: linear search over up to 512 species, once a second.
+- Species recount: linear search over up to 1024 species, once a second.
 - The texture is created once and reused across runs; it is not freed when the scene changes
   (a 192 x 108 texture, so the cost is negligible).
 
@@ -146,7 +147,8 @@ spawned, so the world never stays dead.
 - Pace: 20 ticks per second (was 10). Review suggested 20 to 30; 20 is used.
 - Checkerboard: not used. Density is limited by the division rule instead. Organisms are drawn at
   60% of the pixel so the ground shows around them.
-- Movement: organisms move only by reproducing (Conway birth rule), as requested.
+- Movement: organisms do not move on their own; colonies spread by dispersal from parent to
+  nearby empty pixels.
 - Seeding: kept, only when the grid is under 5% full.
 - Panel: the recipe and the energy gain per conversion, `(+x.x)`, are shown (the review's `(+5)`
   suggestion, with one decimal). Rows that do not fit become a footer line.
@@ -166,7 +168,8 @@ spawned, so the world never stays dead.
 - [x] Starting ground is fractal value noise (terrain), with no warm-up: the scene starts at time zero.
 - [x] Bacterial spread: dispersal to empty pixels within 3, random death, no neighbour rules
 - [x] Red vents: 12 (was 4), then 24 at 30 per tick, then 40, then 16 with a red rain, then the rain
-  was removed and there are 64 pulsing vents. Red decay halved to 0.1% per tick. Organisms do not yet
+  was removed and there were 64 pulsing vents. Now 32 vents at a peak of 300 per tick, each on for 30%
+  of its 20 s pulse and fully off the rest, so each vent site can collapse. Red diffuses at 0.24. Red decay halved to 0.1% per tick. Organisms do not yet
   colonise them; dispersal reaches only 3 pixels per child.
 - [x] Pure red eaters possible: need cap raised from 4 to 6. Red has energy 1 (green 2, blue 3), and the
   matter rule means waste is at least 0.8 times need. So a red-only recipe gains energy only when it
@@ -174,8 +177,7 @@ spawned, so the world never stays dead.
   at 4, no red-only recipe could gain energy. The 60 s run after this change showed no red-only species
   yet: the path there needs several mutations in a row, each still viable. Open question 4.
 - [x] Floating amounts: need and waste are floats, so a red-only recipe like `2.5 R -> 2 R` is possible
-  without a higher cap. Mutation changes a gene by up to 0.25 (need) or 0.5 (waste); `fix_mass` then
-  rescales the waste to the nearest bound of the matter rule, and a change that breaks viability is undone.
+  without a higher cap. A change that breaks viability is undone.
   Species key rounds amounts to whole units, so amounts within half a unit share a species.
   The list shows one decimal place where needed.
 - [x] Output: pass-through in the colours eaten; the rest in the colours not eaten (split equally). Food
@@ -217,7 +219,7 @@ diets persist.
    that waste, but no pure red eater persists. Red is worth 1 energy per unit, so a red diet barely
    covers upkeep. Options: raise the red energy content (changes the whole energy ladder and the
    sources), or add a red-only source of food near the vents.
-2. Movement: now by reproduction only (Conway). Should organisms also get a movement gene later, so they can chase or avoid each other?
+2. Movement: organisms now spread only by dispersal. Should they also get a movement gene later, so they can chase or avoid each other?
 3. Seeding: keep it at 5% full, or leave evolution alone entirely?
 4. Pure red eaters: resolved by floating amounts. `2.5 red -> 2 red` gains about 1.2 x yield, and
    such species appear in a 60 s run.
