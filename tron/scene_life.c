@@ -23,11 +23,9 @@
 #define DECAY_RED   0.001f         /* red fades more slowly (was 0.002) */
 #define UPKEEP      0.2f           /* energy an organism loses per tick */
 #define CHILD_ENERGY 4.0f          /* energy a newborn starts with; the parent pays the same */
-#define SOURCE_EDGE 3.0f           /* green on the top row, blue on the bottom row, per tick */
-#define VENT_RED    300.0f         /* red added per tick at a vent at full strength (was 30: ten times stronger) */
-#define NVENTS      32             /* red vents: stepping stones across the void (was 64) */
-#define VENT_PERIOD 40.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase (was 20, 60) */
-#define VENT_DUTY   0.3f           /* fraction of each pulse a vent is on; the rest it is fully off so its site can collapse */
+#define NEVENTS     32             /* events active at once; each is red, green or blue, at a random place */
+#define EVENT_RATE  60.0f          /* material added per tick at an event's cell while it lasts */
+#define EVENT_SECS  40.0f          /* an event lasts this long, then vanishes and a new one spawns elsewhere */
 #define SEED_EVERY  20             /* ticks between random newcomers */
 #define SEED_FRACTION 0.05f        /* newcomers only while the grid is this empty */
 #define DISPERSE_R  3              /* a child lands on an empty cell within this many cells of its parent */
@@ -81,8 +79,9 @@ static unsigned int g_tick;
 static float g_tick_acc;
 static float g_species_timer;
 static int g_order[NCELLS];
-static int g_vents[NVENTS];
-static float g_vent_phase[NVENTS];   /* each vent's phase in its pulse, radians */
+static int g_ev_cell[NEVENTS];       /* where each event is */
+static int g_ev_chan[NEVENTS];       /* which colour it adds: 0 red, 1 green, 2 blue */
+static int g_ev_age[NEVENTS];        /* ticks since it spawned */
 static Color g_pix[NCELLS];
 static Texture2D g_tex;
 static int g_tex_loaded;
@@ -268,22 +267,22 @@ static Genome start_jitter(const Genome *anc) {
     return *anc;
 }
 
+/* start event v at a random cell with a random colour, already aged `age` ticks */
+static void event_spawn(int v, int age) {
+    g_ev_cell[v] = rand() % NCELLS;
+    g_ev_chan[v] = rand() % 3;
+    g_ev_age[v] = age;
+}
+
 static void world_tick(void) {
     g_tick++;
 
-    /* sources: green along the top edge, blue along the bottom, red from the vents */
-    for (int x = 0; x < GW; x++) {
-        g_ground[x][1] += SOURCE_EDGE;
-        g_ground[(GH - 1) * GW + x][2] += SOURCE_EDGE;
-    }
-    /* vents: each pulses on and off slowly, on a sine of its own phase. The sine is cut at a
-       threshold so the vent is fully off for (1 - VENT_DUTY) of each pulse. */
-    float t_sec = g_tick * TICK_SECS;
-    const float th = sinf(3.14159265f * (0.5f - VENT_DUTY));   /* sine level where the pulse turns on */
-    for (int v = 0; v < NVENTS; v++) {
-        float s = sinf(2.0f * 3.14159265f * t_sec / VENT_PERIOD + g_vent_phase[v]);
-        float on = clampf((s - th) / (1.0f - th), 0.0f, 1.0f);
-        g_ground[g_vents[v]][0] += VENT_RED * on;
+    /* events: each adds one colour at one cell for EVENT_SECS, then vanishes and a new one
+       spawns at a random cell with a random colour */
+    const int event_ticks = (int)(EVENT_SECS / TICK_SECS);
+    for (int v = 0; v < NEVENTS; v++) {
+        g_ground[g_ev_cell[v]][g_ev_chan[v]] += EVENT_RATE;
+        if (++g_ev_age[v] >= event_ticks) event_spawn(v, 0);
     }
 
 
@@ -580,10 +579,8 @@ static void life_init(unsigned int seed) {
     g_tick_acc = 0;
     g_species_timer = 0;
     for (int i = 0; i < NCELLS; i++) g_order[i] = i;
-    for (int v = 0; v < NVENTS; v++) {
-        g_vents[v] = rand() % NCELLS;
-        g_vent_phase[v] = frand(0.0f, 6.2831853f);
-    }
+    /* events start at random ages, so they do not all end together */
+    for (int v = 0; v < NEVENTS; v++) event_spawn(v, rand() % (int)(EVENT_SECS / TICK_SECS));
     /* the starting organisms are all one population: copies of one ancestor, each channel
        jittered by 1% of its range, so the start has little variation */
     Genome anc = random_genome();
