@@ -586,7 +586,7 @@ static int water_path(int from, int to, int *out, int maxn) {
             int nx = x + DX[k], ny = y + DY[k];
             if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) continue;
             int j = ny * GW + nx;
-            if (Land[j] || prv[j] != -2) continue;
+            if ((Land[j] && !River[j]) || prv[j] != -2) continue;   /* ships use the sea and the rivers */
             prv[j] = i;
             q[qt++] = j;
         }
