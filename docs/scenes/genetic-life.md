@@ -39,10 +39,10 @@ vertically where the aspect ratio does not match.
 
 Each pixel holds R, G, B amounts (0 to 255). Each tick:
 
-- **Sources:** green is added along the top row (3 per tick per pixel), blue along the bottom row
-  (3 per tick per pixel). Red comes from 32 random vents. Each vent pulses on and off: its
-  strength is a sine over a 40 s period, with its own random phase. It is on for 30% of each period
-  and fully off for the rest, with a peak of 300 per tick while on.
+- **Events:** 32 events are active at once. Each has a random cell and a random colour (red,
+  green or blue). While it lasts it adds 60 units of its colour to its cell per tick. After 40 s it
+  vanishes completely and a new event spawns at another random cell. Events start at random ages,
+  so they do not all end together. There are no edge sources: the top and bottom rows get nothing.
 - **Diffusion:** green and blue move toward the average of their four neighbours at rate 0.15; red
   spreads faster, at 0.24. The grid edge reflects (no neighbour there).
 - **Decay:** green and blue lose 0.2% per tick; red loses 0.1% per tick (red fades more slowly).
@@ -167,6 +167,8 @@ spawned, so the world never stays dead.
 - [x] Movement by reproduction (Conway B3/S23), later replaced by dispersal (see below)
 - [x] Starting ground is fractal value noise (terrain), with no warm-up: the scene starts at time zero.
 - [x] Bacterial spread: dispersal to empty pixels within 3, random death, no neighbour rules
+- [x] Events replace the edge sources and vents: 32 random red, green or blue events, each 60 per tick
+  for 40 s, then gone (see Ground).
 - [x] Red vents: 12 (was 4), then 24 at 30 per tick, then 40, then 16 with a red rain, then the rain
   was removed and there were 64 pulsing vents. Now 32 vents at a peak of 300 per tick, each on for 30%
   of its 20 s pulse and fully off the rest, so each vent site can collapse. Red diffuses at 0.24. Red decay halved to 0.1% per tick. Organisms do not yet
