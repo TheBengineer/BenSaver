@@ -167,7 +167,7 @@ static void generate_map(void) {
         ly[l] = GH * (0.25f + 0.5f * frnd());
         lr[l] = fminf(GW, GH) * (0.22f + 0.14f * frnd());
     }
-    uint32_t sa = rnd_u32(), sb = rnd_u32(), sf = rnd_u32(), sc = rnd_u32();
+    uint32_t sa = rnd_u32(), sb = rnd_u32(), sf = rnd_u32(), sc = rnd_u32(), sd = rnd_u32(), se = rnd_u32();
     for (int y = 0; y < GH; y++)
         for (int x = 0; x < GW; x++) {
             float m = -1;
@@ -176,21 +176,25 @@ static void generate_map(void) {
                 m = fmaxf(m, 1 - d * d);
             }
             /* a sea border: land sinks within a fifth of the grid of each edge, so the island never reaches the frame */
-            float ex = fminf((float)x, (float)(GW - 1 - x)) / (GW * 0.2f);
-            float ey = fminf((float)y, (float)(GH - 1 - y)) / (GH * 0.2f);
+            float ex = fminf((float)x, (float)(GW - 1 - x)) / (GW * 0.09f);
+            float ey = fminf((float)y, (float)(GH - 1 - y)) / (GH * 0.09f);
             float edge = fminf(1.0f, fminf(ex, ey));
             edge = edge * edge * (3 - 2 * edge);
             /* ridges: where the land is high, ridged noise makes peaks and spurs instead of a round dome */
-            float rd = 1.0f - fabsf(2.0f * fbm(x / 5.0f, y / 5.0f, 3, sc) - 1.0f);
-            float spike = fmaxf(0.0f, m) * rd * rd * rd * 1.1f;
+            float rd = 1.0f - fabsf(2.0f * fbm(x / 2.5f, y / 2.5f, 3, sc) - 1.0f);
+            float spike = rd * rd * rd * rd * rd * 1.6f * (0.3f + 0.7f * fmaxf(0.0f, m));
+            /* fjords: a large, slow noise field whose zero line is a thin winding channel; the channel sinks into the sea */
+            float zf = fabsf(2.0f * fbm(x / 14.0f, y / 14.0f, 3, sd) - 1.0f);
+            float fjord = expf(-(zf * zf) / (0.05f * 0.05f));   /* 1 along the channel, falling off either side */
             Ele[y * GW + x] = 0.85f * m + spike + 0.42f * fbm(x / 12.0f, y / 12.0f, 5, sa) + 0.10f * fbm(x / 4.0f, y / 4.0f, 2, sb)
-                              - 0.7f * (1 - edge);
+                              + 0.55f * (fbm(x / 38.0f, y / 38.0f, 3, se) - 0.5f) * 2.0f   /* continent: big, slow swells */
+                              - 1.1f * (1 - edge) - 1.2f * fjord * edge;
         }
     /* sea level chosen so about 40% of cells are land */
     static float tmp[NCELL];
     memcpy(tmp, Ele, sizeof tmp);
     qsort(tmp, NCELL, sizeof(float), cmp_float);
-    Sea = tmp[(int)(NCELL * 0.6f)];
+    Sea = tmp[(int)(NCELL * 0.45f)];
     for (int i = 0; i < NCELL; i++) Land[i] = Ele[i] >= Sea;
 
     /* distance from the sea, in 4-neighbour steps */
@@ -694,7 +698,11 @@ static float biz_timer, fr_timer;
 #define MAXPOOL   24000             /* cells of laid-out route, all roads together */
 #define SURV_RATE 900.0f            /* cells the two teams survey per second, together */
 #define CREW_RATE 8.0f              /* cells a crew builds per second */
-static float svcost[NCELL];         /* cost of crossing a cell: forest, steep relief and rivers cost more; sea is impassable */
+#define SURV_EXP  7000              /* a survey gives up after this many closed cells: it takes a good route, not the best */
+static float mcost[3][NCELL];       /* crossing cost per route grade: trade roads, highways, rail; sea is impassable */
+static const float *sv_cst;         /* the cost table the survey in progress uses */
+static unsigned char cellroad[NCELL];   /* the grade + 1 of the road laid over each cell; 0 if none */
+static float cellload[NCELL];       /* traffic over each cell: the loads of the routes that share it */
 static int PATHPOOL[MAXPOOL]; static int ptop;
 typedef struct { float d; int c; } HN;
 typedef struct {
@@ -705,15 +713,18 @@ typedef struct {
     int nh;
 } Team;
 static Team TEAM[2];                /* team 0 starts at the first town, team 1 at the second */
-static int sv_active, sv_stage, sv_a, sv_b, sv_len;
+static int sv_active, sv_stage, sv_a, sv_b, sv_len, sv_mode, sv_upg, sv_exp;
 static float sv_budget, sv_build, sv_cost;
 static int sv_path[NCELL];
 
 /* the cost of each cell is fixed for the map: flat dry land is cheap; forest, relief and rivers add to it */
 static void route_costs(void) {
     for (int i = 0; i < NCELL; i++) {
-        if (!Land[i]) { svcost[i] = 1e9f; continue; }
-        svcost[i] = 1.0f + 2.0f * Forest[i] + 40.0f * relief(i) + (River[i] ? 6.0f : 0.0f);
+        if (!Land[i]) { mcost[0][i] = mcost[1][i] = mcost[2][i] = 1e9f; continue; }
+        float r = relief(i), rv = River[i] ? 1.0f : 0.0f, f = Forest[i];
+        mcost[0][i] = 3.0f + 2.0f * f + 6.0f * r + 4.0f * rv;     /* trade road: distance is dear, so it climbs hills */
+        mcost[1][i] = 1.0f + 1.0f * f + 60.0f * r + 6.0f * rv;    /* highway: steep ground is dear, so it goes round */
+        mcost[2][i] = 1.0f + 2.0f * f + 400.0f * r + 2.0f * rv;   /* rail: very dear on slopes */
     }
 }
 
@@ -730,7 +741,7 @@ static void init_run_state(void) {
     nrt = 0; batt_cap = batt_store = loan = loan_cap = 0; city_town = -1; short_frac = 0;
     fc_power = fc_food = fc_planks = fc_ore = 0; smoke = 0; opinion = 100; rev_freight = 0;
     nbatt = ninter = 0; flat_thr = -1; biz_timer = 0; fr_timer = 0;
-    route_costs(); ptop = 0; sv_active = 0; sv_stage = 0; sv_len = 0; sv_cost = 0;
+    route_costs(); memset(cellroad, 0, sizeof cellroad); ptop = 0; sv_active = 0; sv_stage = 0; sv_len = 0; sv_cost = 0;
     for (int g = 0; g < NG; g++) price[g] = GOODBASE[g];
 }
 
@@ -1251,15 +1262,17 @@ static void team_expand(Team *t, int i) {
         int nx = x + DX[k], ny = y + DY[k];
         if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) continue;
         int j = ny * GW + nx;
-        if (svcost[j] >= 1e8f || t->closed[j]) continue;
-        float step = 0.5f * (svcost[i] + svcost[j]) * (DX[k] && DY[k] ? 1.4142f : 1.0f);
+        if (sv_cst[j] >= 1e8f || t->closed[j]) continue;
+        float ci = sv_cst[i] * (cellroad[i] ? 0.3f : 1.0f), cj = sv_cst[j] * (cellroad[j] ? 0.3f : 1.0f);
+        float step = 0.5f * (ci + cj) * (DX[k] && DY[k] ? 1.4142f : 1.0f);
         float nd = t->dist[i] + step;
         if (nd < t->dist[j]) { t->dist[j] = nd; t->par[j] = i; team_push(t, nd, j); }
     }
 }
 
-static void survey_start(int a, int b) {
+static void survey_start(int a, int b, int mode, int upg) {
     sv_active = 1; sv_stage = 0; sv_a = a; sv_b = b; sv_budget = 0; sv_build = 0; sv_len = 0;
+    sv_mode = mode; sv_upg = upg; sv_exp = 0; sv_cst = mcost[mode];
     team_reset(&TEAM[0], T[a].i);
     team_reset(&TEAM[1], T[b].i);
 }
@@ -1284,6 +1297,11 @@ static void step_survey(float dt) {
         while (sv_budget >= 1 && sv_stage == 0) {
             sv_budget -= 1;
             Team *t = &TEAM[team];
+            if (++sv_exp > SURV_EXP) {
+                sv_active = 0;
+                logmsg("Surveyors give up on the route from %s to %s: too costly to survey in full", T[sv_a].name, T[sv_b].name);
+                return;
+            }
             if (t->nh == 0) {
                 sv_active = 0;
                 logmsg("The surveyors find no land route from %s to %s", T[sv_a].name, T[sv_b].name);
@@ -1309,15 +1327,21 @@ static void step_survey(float dt) {
     sv_build += dt * CREW_RATE / fmaxf(1.0f, (float)sv_len);
     if (sv_build < 1) return;
     float cost = phase >= 2 ? 0.25f * sv_cost : 0.0f;
-    if (cash < cost || ptop + sv_len > MAXPOOL || nrt >= MAXR) return;     /* wait for the cash */
+    if (cash < cost || ptop + sv_len > MAXPOOL) return;                   /* wait for the cash and room */
+    if (sv_upg < 0 && nrt >= MAXR) { sv_active = 0; return; }
     cash -= cost;
-    Route *r = &RT[nrt];
-    r->a = sv_a; r->b = sv_b; r->grade = 0; r->load = 0; r->p = frnd();
+    Route *r;
+    if (sv_upg >= 0) r = &RT[sv_upg];
+    else { r = &RT[nrt]; r->a = sv_a; r->b = sv_b; r->load = 0; r->p = frnd(); nrt++; }
+    r->grade = sv_mode;
     r->pofs = ptop; r->plen = sv_len;
-    for (int k = 0; k < sv_len; k++) PATHPOOL[ptop++] = sv_path[k];
-    nrt++;
+    for (int k = 0; k < sv_len; k++) {
+        PATHPOOL[ptop++] = sv_path[k];
+        if (cellroad[sv_path[k]] < sv_mode + 1) cellroad[sv_path[k]] = (unsigned char)(sv_mode + 1);
+    }
     sv_active = 0;
-    logmsg("The crew completes the road from %s to %s", T[sv_a].name, T[sv_b].name);
+    if (sv_upg >= 0) logmsg("The crew paves %s to %s as a %s", T[sv_a].name, T[sv_b].name, GRADEN[sv_mode]);
+    else logmsg("The crew completes the road from %s to %s", T[sv_a].name, T[sv_b].name);
 }
 
 /* the freight planner: a town short of a good with no route to a source of it lays a road to the nearest source */
@@ -1335,29 +1359,34 @@ static void plan_freight(void) {
                 if (d < bd && !route_between(a, b) && line_land(a, b)) { bd = d; best = a; }
             }
             if (best < 0) continue;
-            survey_start(best, b);
-            sv_a = best; sv_b = b;
+            survey_start(best, b, 0, -1);
             logmsg("Surveyors leave %s and %s to find a road, for %s", T[best].name, T[b].name, GOODN[g]);
             return;                                   /* one survey at a time */
         }
 }
 
-/* the busiest road is upgraded to a highway, and then to rail, when the utility's cash allows */
+/* a road that traffic crowds is re-surveyed for the next grade: a highway, then rail once the third phase starts */
 static void upgrade_roads(void) {
-    if (phase < 2) return;
+    if (phase < 2 || sv_active) return;
     for (int k = 0; k < nrt; k++) {
         Route *r = &RT[k];
-        if (r->grade >= 2 || r->load < 0.75f) continue;
-        if (cash < ROAD_COST[r->grade + 1]) return;
-        cash -= ROAD_COST[r->grade + 1];
-        r->grade++;
-        logmsg("%s to %s upgraded to %s", T[r->a].name, T[r->b].name, GRADEN[r->grade]);
+        int target = r->grade + 1;
+        if (target > 2 || (target == 2 && phase < 3)) continue;
+        float crowd = 0;
+        for (int n = 0; n < r->plen; n++) crowd = fmaxf(crowd, cellload[PATHPOOL[r->pofs + n]]);
+        if (crowd < 0.75f) continue;
+        if (cash < ROAD_COST[target]) return;
+        survey_start(r->a, r->b, target, k);
+        logmsg("Traffic crowds %s to %s: surveyors re-route it as a %s", T[r->a].name, T[r->b].name, GRADEN[target]);
         return;
     }
 }
 
 /* goods move along each route, from a town with stock to a town that needs it, within the route's capacity */
 static void step_freight(float dt) {
+    memset(cellload, 0, sizeof cellload);
+    for (int k = 0; k < nrt; k++)
+        for (int n = 0; n < RT[k].plen; n++) cellload[PATHPOOL[RT[k].pofs + n]] += RT[k].load;
     for (int k = 0; k < nrt; k++) {
         Route *r = &RT[k];
         Town *a = &T[r->a], *b = &T[r->b];
@@ -1992,8 +2021,11 @@ static void draw_grid(float t) {
             if (TEAM[1].closed[i]) DrawCircleV((Vector2){ CX(i % GW), CY(i / GW) }, 0.9f * ks, (Color){ 120, 220, 255, 120 });
         }
         if (sv_stage == 1) {
+            /* the set-out path stays up as a dotted line while the crew paves it; the paved part is solid */
             int upto = (int)(sv_build * sv_len);
             for (int n = 0; n < sv_len; n++) { PX[n] = sv_path[n] % GW; PY[n] = sv_path[n] / GW; }
+            for (int n = 0; n < sv_len; n += 2)
+                DrawCircleV((Vector2){ CX(PX[n]), CY(PY[n]) }, 0.7f * ks, (Color){ 255, 255, 255, 200 });
             for (int n = 1; n <= upto && n < sv_len; n++)
                 DrawLineEx((Vector2){ CX(PX[n - 1]), CY(PY[n - 1]) }, (Vector2){ CX(PX[n]), CY(PY[n]) }, 1.6f * ks, WHITE);
         }
