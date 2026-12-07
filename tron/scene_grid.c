@@ -196,6 +196,11 @@ static void generate_map(void) {
     qsort(tmp, NCELL, sizeof(float), cmp_float);
     Sea = tmp[(int)(NCELL * 0.45f)];
     for (int i = 0; i < NCELL; i++) Land[i] = Ele[i] >= Sea;
+    /* a hard sea band at the frame, so no land can reach the edge whatever the noise adds up to */
+    int mx = (int)(GW * 0.05f), my = (int)(GH * 0.05f);
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++)
+            if (x < mx || x >= GW - mx || y < my || y >= GH - my) Land[y * GW + x] = 0;
 
     /* distance from the sea, in 4-neighbour steps */
     static int q[NCELL];
