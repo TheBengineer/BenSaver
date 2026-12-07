@@ -29,7 +29,10 @@
 #define NCELL     (GW * GH)
 #define P1_LEN    150.0f            /* phase 1 seconds */
 #define P2_LEN    180.0f            /* phase 2 seconds */
-#define SCENE_SECS (P1_LEN + P2_LEN)
+#define P3_LEN    150.0f            /* phase 3 seconds: growth under disaster */
+#define SCENE_SECS (P1_LEN + P2_LEN + P3_LEN)
+#define COST_COAL 300.0f            /* capital cost of a plant, in cash */
+#define COST_HYDRO 450.0f
 
 #define MAXT      256               /* towns */
 #define MAXP      32                /* power plants and dams */
@@ -50,8 +53,8 @@ enum { K_VILLAGE, K_PORT, K_LUMBER, K_RIVER, K_WAREHOUSE, K_FACTORY };
 enum { SITE_COAST, SITE_FOREST, SITE_RIVERSIDE };
 
 typedef struct { int x, y, i, kind, shipyard, linked, coastal, pocket; float pop, cap, demand; char name[24]; } Town;
-typedef struct { int x, y, i, pocket, coal, built; float mw, prog, buildT; char name[24]; } Plant;
-typedef struct { int a, b; float p; } Edge;                       /* node ids */
+typedef struct { int x, y, i, pocket, coal, built; float mw, prog, buildT, down_until; char name[24]; } Plant;
+typedef struct { int a, b; float p; int down; float repair; } Edge;   /* node ids; down = cut by a storm */
 typedef struct { int active, port, wh, n; float p; int px[MAXPATH], py[MAXPATH]; } Ship;
 typedef struct { int active, from, to_town; float ax, ay, bx, by, p, delay; } Wagon;
 typedef struct { int from, to; float p; } Timber;
@@ -158,7 +161,7 @@ static void generate_map(void) {
     for (int l = 0; l < nl; l++) {
         lx[l] = GW * (0.25f + 0.5f * frnd());
         ly[l] = GH * (0.25f + 0.5f * frnd());
-        lr[l] = fminf(GW, GH) * (0.26f + 0.2f * frnd());
+        lr[l] = fminf(GW, GH) * (0.22f + 0.14f * frnd());
     }
     uint32_t sa = rnd_u32(), sb = rnd_u32(), sf = rnd_u32();
     for (int y = 0; y < GH; y++)
@@ -168,7 +171,13 @@ static void generate_map(void) {
                 float d = hypotf(x - lx[l], y - ly[l]) / lr[l];
                 m = fmaxf(m, 1 - d * d);
             }
-            Ele[y * GW + x] = 0.85f * m + 0.42f * fbm(x / 12.0f, y / 12.0f, 5, sa) + 0.10f * fbm(x / 4.0f, y / 4.0f, 2, sb);
+            /* a sea border: land sinks within a fifth of the grid of each edge, so the island never reaches the frame */
+            float ex = fminf((float)x, (float)(GW - 1 - x)) / (GW * 0.2f);
+            float ey = fminf((float)y, (float)(GH - 1 - y)) / (GH * 0.2f);
+            float edge = fminf(1.0f, fminf(ex, ey));
+            edge = edge * edge * (3 - 2 * edge);
+            Ele[y * GW + x] = 0.85f * m + 0.42f * fbm(x / 12.0f, y / 12.0f, 5, sa) + 0.10f * fbm(x / 4.0f, y / 4.0f, 2, sb)
+                              - 0.7f * (1 - edge);
         }
     /* sea level chosen so about 40% of cells are land */
     static float tmp[NCELL];
@@ -438,14 +447,14 @@ static int year;
 static int done;
 static int era_started;
 static float next_bud, next_lumber, next_river, next_ware;
-static int p2_plan_cur = -1;     /* plant under construction, or -1 */
 static float p2_plan_t, p2_line_t;
 static int p2_first_linked;
 static unsigned int run_seed;
 
 /* the society's advancement: each stage is reached once and logged */
 static const char *STAGES[] = { "Coastal fishing", "Trade ports", "Shipbuilding", "Upriver settlement",
-                                "River-mouth warehouses", "Industrial revolution", "Electric power", "Grid complete" };
+                                "River-mouth warehouses", "Industrial revolution", "Electric power", "Grid complete",
+                                "Resilience under disaster" };
 #define NSTAGES ((int)(sizeof STAGES / sizeof STAGES[0]))
 static int stage;
 
@@ -622,12 +631,21 @@ static void build_factory(int pk) {
            T[f].name, PK[pk].coal ? "coal" : "ore");
 }
 
+static float cash, reserve = 1.15f;     /* the utility's reserve margin, raised after each disaster */
+static float drought_until, heat_until; /* drought cuts hydro output; heatwave raises demand */
+static float unserved_mws;              /* demand that went unmet, in MW-seconds */
+static float dhist[16];                 /* total demand, sampled every 2 s */
+static int dh_n, ndis, nrepairs;
+static float dh_timer, dis_next;
+
 static void init_run_state(void) {
     nt = np = ne = ns = ng = ntm = npd = 0;
     nlog = 0;
     phase = 1; gt = 0; year = 1; done = 0; era_started = 0; stage = 0;
     next_bud = 2; next_lumber = 14; next_river = 24; next_ware = 40;
-    p2_plan_cur = -1; p2_plan_t = 0; p2_line_t = 0; p2_first_linked = 0;
+    p2_plan_t = 0; p2_line_t = 0; p2_first_linked = 0;
+    cash = 0; reserve = 1.15f; drought_until = 0; heat_until = 0; unserved_mws = 0;
+    dh_n = 0; dh_timer = 0; ndis = 0; nrepairs = 0; dis_next = 0;
     for (int k = 0; k < MAXS; k++) SH[k].active = 0;
     for (int k = 0; k < MAXG; k++) WG[k].active = 0;
 }
@@ -782,14 +800,16 @@ static void step_p1(float dt) {
         }
 }
 
-/* ---- phase 2: power grid ---- */
+/* ---- phases 2 and 3: the power grid, the utility that builds it, and disasters ---- */
 static int par[MAXT + MAXP];
 static float csup[MAXT + MAXP], cdem[MAXT + MAXP];
+
 static int findp(int a) {
     while (par[a] != a) { par[a] = par[par[a]]; a = par[a]; }
     return a;
 }
 static void unite(int a, int b) { par[findp(a)] = findp(b); }
+static int root_of(int n) { return findp(n); }
 
 static void node_xy(int n, float *x, float *y) {
     if (n < MAXT) { *x = T[n].x; *y = T[n].y; }
@@ -797,19 +817,28 @@ static void node_xy(int n, float *x, float *y) {
 }
 static int node_built(int n) { return n < MAXT || PL[n - MAXT].built; }
 
-/* connected groups over finished transmission lines; supply is built plant output */
+/* a plant's output right now: nothing while it is built-but-down, less from hydro in a drought */
+static float plant_mw(int j) {
+    const Plant *p = &PL[j];
+    if (!p->built || gt < p->down_until) return 0;
+    if (!p->coal && gt < drought_until) return p->mw * 0.6f;
+    return p->mw;
+}
+
+/* connected groups over finished, uncut transmission lines */
 static void solve_grid(void) {
     int N = MAXT + MAXP;
     for (int k = 0; k < N; k++) { par[k] = k; csup[k] = 0; cdem[k] = 0; }
-    for (int i = 0; i < nt; i++) T[i].demand = T[i].pop * 0.02f + (T[i].kind == K_FACTORY ? T[i].pop * 0.03f : 0);
-    for (int e = 0; e < ne; e++) if (E[e].p >= 1) unite(E[e].a, E[e].b);
-    for (int j = 0; j < np; j++) if (PL[j].built) csup[findp(NODE_PLANT(j))] += PL[j].mw;
+    float df = gt < heat_until ? 1.3f : 1.0f;
+    for (int i = 0; i < nt; i++)
+        T[i].demand = (T[i].pop * 0.02f + (T[i].kind == K_FACTORY ? T[i].pop * 0.03f : 0)) * df;
+    for (int e = 0; e < ne; e++) if (E[e].p >= 1 && !E[e].down) unite(E[e].a, E[e].b);
+    for (int j = 0; j < np; j++) csup[findp(NODE_PLANT(j))] += plant_mw(j);
     for (int i = 0; i < nt; i++) cdem[findp(i)] += T[i].demand;
 }
-static int root_of(int n) { return findp(n); }
 
 static int connect_next_town(void) {
-    /* towns not yet on a live grid, and not already being wired */
+    /* towns not on a live grid, and not already being wired */
     int pend[MAXT] = { 0 };
     for (int e = 0; e < ne; e++)
         if (E[e].p < 1 && E[e].b < MAXT) pend[E[e].b] = 1;
@@ -818,16 +847,15 @@ static int connect_next_town(void) {
     for (int a = 0; a < nt; a++) {
         if (pend[a] || csup[root_of(a)] > 0) continue;
         for (int n = 0; n < MAXT + np; n++) {
-            if (n >= MAXT && !PL[n - MAXT].built) continue;
             if (!node_built(n) || csup[root_of(n)] <= 0) continue;
-            float x, y, ax = T[a].x, ay = T[a].y;
+            float x, y;
             node_xy(n, &x, &y);
-            float d = hypotf(ax - x, ay - y);
+            float d = hypotf(T[a].x - x, T[a].y - y);
             if (d < bd) { bd = d; ba = a; bb = n; }
         }
     }
     if (ba < 0 || ne >= MAXE) return 0;
-    E[ne].a = bb; E[ne].b = ba; E[ne].p = 0; ne++;      /* the line runs from the powered node out to the town */
+    E[ne].a = bb; E[ne].b = ba; E[ne].p = 0; E[ne].down = 0; ne++;   /* from the powered node out to the town */
     if (!p2_first_linked) { p2_first_linked = 1; logmsg("First transmission line energised: towns are wired to the grid"); }
     return 1;
 }
@@ -837,15 +865,15 @@ static void connect_plant(int j) {
     int bn = -1;
     float px = PL[j].x, py = PL[j].y;
     for (int n = 0; n < MAXT + np; n++) {
-        if (n == NODE_PLANT(j) || !node_built(n) || (n >= MAXT && n - MAXT == j)) continue;
+        if (n == NODE_PLANT(j) || !node_built(n)) continue;
         if (n < MAXT && n >= nt) continue;
-        if (n >= MAXT && n - MAXT >= np) continue;
+        if (n >= MAXT && (n - MAXT >= np || n - MAXT == j)) continue;
         float x, y;
         node_xy(n, &x, &y);
         float d = hypotf(x - px, y - py);
         if (d < bd) { bd = d; bn = n; }
     }
-    if (bn >= 0 && ne < MAXE) { E[ne].a = NODE_PLANT(j); E[ne].b = bn; E[ne].p = 0; ne++; }
+    if (bn >= 0 && ne < MAXE) { E[ne].a = NODE_PLANT(j); E[ne].b = bn; E[ne].p = 0; E[ne].down = 0; ne++; }
 }
 
 static int coal_site(int *ox, int *oy, int *opk) {
@@ -881,12 +909,21 @@ static int hydro_site(int *ox, int *oy) {
     return 0;
 }
 
+/* the utility's planner: order plants from a forecast of demand a build time ahead, with a reserve
+   margin and a cash budget. It starts building before the shortfall arrives, not after it. */
 static void plan_plant(void) {
     if (np >= MAXP) return;
-    float demand = 0, supply = 0;
-    for (int i = 0; i < nt; i++) demand += T[i].demand;
-    for (int j = 0; j < np; j++) if (PL[j].built) supply += PL[j].mw;
-    if (np > 0 && demand < supply * 0.8f) return;      /* power is not yet short */
+    float dem = 0;
+    for (int i = 0; i < nt; i++) dem += T[i].demand;
+    float trend = 0;                                   /* MW per second over the last 10 s */
+    if (dh_n >= 6) trend = (dhist[(dh_n - 1) % 16] - dhist[(dh_n - 6) % 16]) / 10.0f;
+    float fc = fmaxf(dem, dem + trend * 24.0f);        /* demand 24 s ahead: a dam takes 14 s, plus margin */
+    float target = fc * reserve;
+    float inservice = 0;
+    int unbuilt = 0;
+    for (int j = 0; j < np; j++) { inservice += PL[j].mw; if (!PL[j].built) unbuilt++; }
+    if (np > 0 && inservice >= target) return;         /* enough capacity is in service or under way */
+    if (unbuilt >= 2) return;                          /* do not over-commit capital */
 
     int want_hydro = (np % 2 == 1);
     for (int pass = 0; pass < 2; pass++) {
@@ -894,6 +931,8 @@ static void plan_plant(void) {
         int x = 0, y = 0, pk = -1;
         int ok = hydro ? hydro_site(&x, &y) : coal_site(&x, &y, &pk);
         if (!ok) continue;
+        float cost = hydro ? COST_HYDRO : COST_COAL;
+        if (cash < cost) return;                       /* wait for the revenue */
         Plant *pl = &PL[np];
         memset(pl, 0, sizeof *pl);
         pl->x = x; pl->y = y; pl->i = y * GW + x;
@@ -903,9 +942,9 @@ static void plan_plant(void) {
         pl->buildT = hydro ? 14 : 10;
         snprintf(pl->name, sizeof pl->name, "%s %d", hydro ? "Dam" : "Coal plant", np + 1);
         np++;
-        p2_plan_cur = np - 1;
-        if (hydro) logmsg("Groundbreaking: hydro dam at a rapids choke point (%.0f MW)", pl->mw);
-        else logmsg("Groundbreaking: coal plant at the %d,%d pocket (%.0f MW)", PK[pk].x, PK[pk].y, pl->mw);
+        cash -= cost;
+        logmsg("Utility orders %s: forecast %.0f MW in 24 s, target %.0f MW at %.2fx reserve",
+               hydro ? "a hydro dam" : "a coal plant", fc, target, reserve);
         return;
     }
 }
@@ -925,32 +964,85 @@ static void grow_powered(float dt) {
             members++;
         }
         if (!members) continue;
-        float budget = spare / 0.02f;                  /* people the spare megawatts can serve */
         if (sup <= 0) { for (int i = 0; i < nt; i++) if (root_of(i) == r) T[i].pop += want[i]; continue; }
+        float budget = spare / 0.02f;                  /* people the spare megawatts can serve */
         if (budget <= 0) continue;
         float scale = total > budget ? budget / total : 1.0f;
         for (int i = 0; i < nt; i++) if (root_of(i) == r) T[i].pop += want[i] * scale;
     }
 }
 
+/* disasters, and the crews that repair the lines (phase 3) */
+static void step_disasters(float dt) {
+    for (int e = 0; e < ne; e++)
+        if (E[e].down && gt >= E[e].repair) { E[e].down = 0; nrepairs++; logmsg("Crews restore a cut transmission line"); }
+    dis_next -= dt;
+    if (dis_next > 0) return;
+    dis_next = 14 + frnd() * 8;
+    ndis++;
+    reserve = fminf(1.4f, reserve + 0.08f);            /* the utility learns: hold more reserve */
+    int kind = (int)(rnd_u32() % 5);
+    if (kind == 0) {
+        int cut = 0;
+        for (int tries = 0; tries < 60 && cut < 3; tries++) {
+            int e = (int)(rnd_u32() % (ne ? ne : 1));
+            if (ne && E[e].p >= 1 && !E[e].down) { E[e].down = 1; E[e].repair = gt + 12 + frnd() * 6; cut++; }
+        }
+        if (cut) logmsg("Storm cuts %d transmission lines", cut);
+    } else if (kind == 1) {
+        for (int tries = 0; tries < 30; tries++) {
+            int j = (int)(rnd_u32() % (np ? np : 1));
+            if (np && !PL[j].coal && PL[j].built && gt >= PL[j].down_until) {
+                PL[j].down_until = gt + 25;
+                logmsg("Flood takes %s offline for 25 s", PL[j].name);
+                return;
+            }
+        }
+    } else if (kind == 2) {
+        drought_until = gt + 40;
+        logmsg("Drought: hydro output down 40%% for 40 s");
+    } else if (kind == 3) {
+        heat_until = gt + 25;
+        logmsg("Heatwave: demand up 30%% for 25 s");
+    } else {
+        for (int tries = 0; tries < 30; tries++) {
+            int j = (int)(rnd_u32() % (np ? np : 1));
+            if (np && PL[j].coal && PL[j].built && gt >= PL[j].down_until) {
+                PL[j].down_until = gt + 15;
+                logmsg("Fire at %s: offline 15 s", PL[j].name);
+                return;
+            }
+        }
+    }
+}
+
 static void step_p2(float dt) {
     solve_grid();
 
-    /* construction: one plant at a time */
-    if (p2_plan_cur >= 0) {
-        Plant *pl = &PL[p2_plan_cur];
+    /* the utility samples total demand every 2 s, and its reserve margin relaxes back over time */
+    dh_timer -= dt;
+    if (dh_timer <= 0) {
+        dh_timer = 2;
+        float tot = 0;
+        for (int i = 0; i < nt; i++) tot += T[i].demand;
+        dhist[dh_n % 16] = tot;
+        dh_n++;
+    }
+    reserve = fmaxf(1.15f, reserve - dt * 0.002f);
+
+    /* construction: every plant under way advances on its own, and comes online when finished */
+    for (int j = 0; j < np; j++) {
+        Plant *pl = &PL[j];
+        if (pl->built) continue;
         pl->prog += dt / pl->buildT;
         if (pl->prog >= 1) {
             pl->built = 1;
             logmsg("%s online: +%.0f MW", pl->name, pl->mw);
-            connect_plant(p2_plan_cur);
-            p2_plan_cur = -1;
-            p2_plan_t = 0;
+            connect_plant(j);
         }
-    } else {
-        p2_plan_t -= dt;
-        if (p2_plan_t <= 0) { p2_plan_t = 2; plan_plant(); }
     }
+    p2_plan_t -= dt;
+    if (p2_plan_t <= 0) { p2_plan_t = 2; plan_plant(); }
 
     /* transmission: wire one unpowered town at a time */
     p2_line_t -= dt;
@@ -958,6 +1050,16 @@ static void step_p2(float dt) {
 
     solve_grid();
     grow_powered(dt);
+
+    /* the utility sells what it serves; the rest is unserved */
+    float served = 0, short_mw = 0;
+    for (int r = 0; r < MAXT + MAXP; r++) {
+        if (findp(r) != r) continue;
+        served += fminf(csup[r], cdem[r]);
+        short_mw += fmaxf(0, cdem[r] - csup[r]);
+    }
+    cash += dt * 0.1f * served;
+    unserved_mws += dt * short_mw;
 }
 
 /* ---- animation ---- */
@@ -1012,6 +1114,7 @@ static void check_stage(void) {
     for (int j = 0; j < np; j++) if (PL[j].built) built = 1;
     if (built) want = fmaxf(want, 6);
     if (phase == 2 && any && powered && built) want = fmaxf(want, 7);
+    if (phase == 3) want = fmaxf(want, 8);
     while (stage < want) {
         stage++;
         logmsg("Advancement: %s", STAGES[stage]);
@@ -1052,28 +1155,154 @@ static void grid_update(float dt) {
     if (phase == 1) {
         step_p1(dt);
         if (gt >= P1_LEN) {
-            phase = 2; gt = 0;
-            logmsg("Pre-population ends at year %d. Power planning begins: coal plants, dams, then the grid.", year);
+            phase = 2;
+            cash = 350;                               /* the utility's opening capital */
+            logmsg("Pre-population ends at year %d. The utility starts: coal plants, dams, then the grid.", year);
+        }
+    } else if (phase == 2) {
+        step_p2(dt);
+        if (gt >= P1_LEN + P2_LEN) {
+            phase = 3;
+            dis_next = 8;
+            logmsg("Stage 9: the country keeps growing while disasters test the grid");
         }
     } else {
+        step_p1(dt);                                  /* expansion goes on */
         step_p2(dt);
-        if (gt >= P2_LEN) {
+        step_disasters(dt);
+        if (gt >= P1_LEN + P2_LEN + P3_LEN) {
             done = 1;
             int powered = 0;
             float pop = 0, sup = 0;
             for (int i = 0; i < nt; i++) { pop += T[i].pop; if (csup[root_of(i)] > 0) powered++; }
-            for (int j = 0; j < np; j++) if (PL[j].built) sup += PL[j].mw;
-            logmsg("Done. %d towns, %d of them powered, population %.0f, %.0f MW.", nt, powered, pop, sup);
+            for (int j = 0; j < np; j++) sup += plant_mw(j);
+            logmsg("Test complete: %d disasters, %d lines repaired, %.0f MW-s unserved. %d towns, %d powered, population %.0f.",
+                   ndis, nrepairs, unserved_mws, nt, powered, pop);
         }
     }
     check_stage();
 }
 
+/* one row of the panel: a colour swatch (circle, or square for works), a label, and a count */
+static int panel_row(int x, int w, int y, int fs, Color sw, int square, const char *label, int count) {
+    int half = fs / 3;
+    int cx = x + half, cy = y + fs / 2;
+    if (square) DrawRectangle(cx - half, cy - half, 2 * half, 2 * half, sw);
+    else DrawCircle(cx, cy, (float)half, sw);
+    int f = fs * 4 / 5;
+    DrawText(label, x + 2 * half + 8, y + (fs - f) / 2, f, (Color){ 220, 228, 236, 255 });
+    const char *c = TextFormat("%d", count);
+    DrawText(c, x + w - MeasureText(c, f), y + (fs - f) / 2, f, WHITE);
+    return y + fs * 6 / 5;
+}
+
+/* the right-hand panel: phase and stage, population, towns by kind with the colour each is drawn in,
+   and the grid figures in phase 2 */
+static void draw_panel(int x0, int pw, int H) {
+    int fs = H / 40, pad = fs * 3 / 4;
+    int x = x0 + pad, w = pw - 2 * pad;
+    Color grey = { 159, 176, 192, 255 }, rule = { 40, 70, 100, 255 };
+    DrawRectangle(x0, 0, pw, H, (Color){ 6, 10, 16, 236 });
+    DrawRectangle(x0, 0, 2, H, rule);
+
+    int y = pad;
+    float p0 = phase == 1 ? 0 : (phase == 2 ? P1_LEN : P1_LEN + P2_LEN);
+    float plen = phase == 1 ? P1_LEN : (phase == 2 ? P2_LEN : P3_LEN);
+    DrawText(phase == 1 ? "Pre-population" : phase == 2 ? "Power grid" : (done ? "Test complete" : "Resilience test"),
+             x, y, fs, WHITE);
+    y += fs + 2;
+    DrawText(phase == 1 ? TextFormat("year %d", year) : TextFormat("+%.0f s", gt - p0), x, y, fs * 3 / 4, grey);
+    y += fs * 3 / 4 + 6;
+    float frac = fminf(1.0f, (gt - p0) / plen);
+    DrawRectangle(x, y, w, 6, (Color){ 28, 38, 50, 255 });
+    DrawRectangle(x, y, (int)(w * frac), 6, (Color){ 74, 163, 255, 255 });
+    y += 6 + pad;
+    DrawText(TextFormat("Stage %d of %d", stage + 1, NSTAGES), x, y, fs * 3 / 4, (Color){ 255, 214, 120, 255 });
+    y += fs * 3 / 4 + 2;
+    DrawText(STAGES[stage], x, y, fs * 4 / 5, WHITE);
+    y += fs + pad;
+    DrawRectangle(x, y, w, 1, rule);
+    y += pad;
+
+    float pop = 0;
+    for (int i = 0; i < nt; i++) pop += T[i].pop;
+    DrawText("Population", x, y, fs * 3 / 4, grey);
+    y += fs * 3 / 4 + 2;
+    DrawText(TextFormat("%d", (int)pop), x, y, fs * 3 / 2, WHITE);
+    y += fs * 3 / 2 + pad;
+    DrawRectangle(x, y, w, 1, rule);
+    y += pad;
+
+    DrawText("Towns", x, y, fs * 3 / 4, grey);
+    y += fs * 3 / 4 + 4;
+    int nvill = 0, nport = 0, nyard = 0, nlum = 0, nriv = 0, nwh = 0, nfac = 0;
+    for (int i = 0; i < nt; i++) {
+        switch (T[i].kind) {
+        case K_VILLAGE: nvill++; break;
+        case K_PORT: if (T[i].shipyard) nyard++; else nport++; break;
+        case K_LUMBER: nlum++; break;
+        case K_RIVER: nriv++; break;
+        case K_WAREHOUSE: nwh++; break;
+        case K_FACTORY: nfac++; break;
+        }
+    }
+    y = panel_row(x, w, y, fs, (Color){ 255, 224, 138, 255 }, 0, "Fishing villages", nvill);
+    y = panel_row(x, w, y, fs, (Color){ 255, 159, 67, 255 }, 0, "Trading ports", nport);
+    y = panel_row(x, w, y, fs, (Color){ 255, 107, 107, 255 }, 0, "Shipyards", nyard);
+    y = panel_row(x, w, y, fs, (Color){ 63, 191, 95, 255 }, 0, "Forest camps", nlum);
+    y = panel_row(x, w, y, fs, (Color){ 155, 231, 255, 255 }, 0, "River towns", nriv);
+    y = panel_row(x, w, y, fs, (Color){ 199, 125, 255, 255 }, 0, "River-mouth warehouses", nwh);
+    y = panel_row(x, w, y, fs, (Color){ 255, 77, 109, 255 }, 1, "Rapids works", nfac);
+    y += pad;
+
+    if (phase >= 2) {
+        DrawRectangle(x, y, w, 1, rule);
+        y += pad;
+        int ncoal = 0, nhyd = 0, nbuilt = 0, nback = 0;
+        float sup = 0, dem = 0;
+        int powered = 0;
+        for (int j = 0; j < np; j++) {
+            if (PL[j].built) { nbuilt++; sup += plant_mw(j); }
+            if (!PL[j].built) nback++;
+            if (PL[j].coal) ncoal++; else nhyd++;
+        }
+        for (int i = 0; i < nt; i++) { dem += T[i].demand; if (csup[root_of(i)] > 0) powered++; }
+        DrawText("Utility", x, y, fs * 3 / 4, grey);
+        y += fs * 3 / 4 + 4;
+        y = panel_row(x, w, y, fs, (Color){ 255, 210, 63, 255 }, 1, "Coal plants", ncoal);
+        y = panel_row(x, w, y, fs, (Color){ 56, 225, 255, 255 }, 0, "Hydro dams", nhyd);
+        y = panel_row(x, w, y, fs, WHITE, 0, "Online", nbuilt);
+        y = panel_row(x, w, y, fs, (Color){ 120, 120, 120, 255 }, 0, "Under construction", nback);
+        DrawText(TextFormat("supply %.0f MW  demand %.0f MW", sup, dem), x, y, fs * 4 / 5, (Color){ 255, 210, 63, 255 });
+        y += fs * 6 / 5;
+        y = panel_row(x, w, y, fs, WHITE, 0, "Towns powered", powered);
+        DrawText(TextFormat("cash %.0f   reserve %.2fx", cash, reserve), x, y, fs * 4 / 5, grey);
+        y += fs * 6 / 5;
+        if (phase == 3 || done) {
+            DrawRectangle(x, y, w, 1, rule);
+            y += pad;
+            DrawText("Disasters", x, y, fs * 3 / 4, grey);
+            y += fs * 3 / 4 + 4;
+            y = panel_row(x, w, y, fs, (Color){ 255, 80, 80, 255 }, 0, "Disasters so far", ndis);
+            y = panel_row(x, w, y, fs, (Color){ 120, 220, 140, 255 }, 0, "Lines repaired", nrepairs);
+            int cut = 0;
+            for (int e = 0; e < ne; e++) if (E[e].down) cut++;
+            y = panel_row(x, w, y, fs, (Color){ 255, 80, 80, 255 }, 0, "Lines down now", cut);
+            DrawText(TextFormat("unserved %.0f MW-s", unserved_mws), x, y, fs * 4 / 5, (Color){ 255, 120, 120, 255 });
+            y += fs * 6 / 5;
+            if (gt < drought_until) { DrawText("drought: hydro -40%", x, y, fs * 4 / 5, (Color){ 255, 170, 80, 255 }); y += fs * 6 / 5; }
+            if (gt < heat_until) { DrawText("heatwave: demand +30%", x, y, fs * 4 / 5, (Color){ 255, 170, 80, 255 }); y += fs * 6 / 5; }
+        }
+    }
+}
+
 static void draw_grid(float t) {
     (void)t;
     int W = GetScreenWidth(), H = GetScreenHeight();
-    float cell = fminf((float)W / GW, (float)H / GH);
-    float ox = (W - GW * cell) * 0.5f, oy = (H - GH * cell) * 0.5f;
+    int PW = (int)fminf(340.0f, fmaxf(220.0f, W * 0.2f));   /* right-hand panel */
+    int MW = W - PW;
+    float cell = fminf((float)MW / GW, (float)H / GH);
+    float ox = (MW - GW * cell) * 0.5f, oy = (H - GH * cell) * 0.5f;
     float ks = cell / 6.0f;                       /* scale for sizes drawn in the 6 px reference */
 
     DrawTexturePro(MapTex, (Rectangle){ 0, 0, TW, TH }, (Rectangle){ ox, oy, GW * cell, GH * cell },
@@ -1125,8 +1354,9 @@ static void draw_grid(float t) {
         float ax, ay, bx, by;
         node_xy(E[e].a, &ax, &ay);
         node_xy(E[e].b, &bx, &by);
+        Color lc = E[e].down ? (Color){ 230, 60, 60, 255 } : (Color){ 255, 210, 63, 255 };
         DrawLineEx((Vector2){ CX(ax), CY(ay) }, (Vector2){ CX(ax + (bx - ax) * E[e].p), CY(ay + (by - ay) * E[e].p) },
-                   1.6f * ks, (Color){ 255, 210, 63, 255 });
+                   1.6f * ks, lc);
     }
 
     /* factory to pocket links */
@@ -1177,12 +1407,13 @@ static void draw_grid(float t) {
     for (int j = 0; j < np; j++) {
         Plant *pl = &PL[j];
         float x = CX(pl->x), y = CY(pl->y);
+        int down = pl->built && gt < pl->down_until;
         if (pl->coal) {
-            Color c = pl->built ? (Color){ 255, 210, 63, 255 } : (Color){ 255, 210, 63, 90 };
+            Color c = (pl->built && !down) ? (Color){ 255, 210, 63, 255 } : (Color){ 255, 210, 63, 90 };
             DrawRectangleV((Vector2){ x - 5 * ks, y - 5 * ks }, (Vector2){ 10 * ks, 10 * ks }, c);
             DrawRectangleLinesEx((Rectangle){ x - 5 * ks, y - 5 * ks, 10 * ks, 10 * ks }, 1, BLACK);
         } else {
-            Color c = pl->built ? (Color){ 56, 225, 255, 255 } : (Color){ 56, 225, 255, 90 };
+            Color c = (pl->built && !down) ? (Color){ 56, 225, 255, 255 } : (Color){ 56, 225, 255, 90 };
             DrawPoly((Vector2){ x, y }, 4, 6 * ks, 45, c);
             DrawRectangleV((Vector2){ x - 6 * ks, y - 1 * ks }, (Vector2){ 12 * ks, 2 * ks }, WHITE);
         }
@@ -1192,55 +1423,7 @@ static void draw_grid(float t) {
 #undef CX
 #undef CY
 
-    /* HUD: run info top-left, stats top-right, recent log bottom-left */
-    int fs = H / 40;
-    DrawRectangle(fs / 2, fs / 2, 56 * fs, fs * 3 + 8, (Color){ 0, 0, 0, 150 });
-    if (phase == 1) DrawText(TextFormat("Phase 1 · pre-population · year %d", year), fs, fs, fs, WHITE);
-    else DrawText(done ? "Phase 2 · grid built" : TextFormat("Phase 2 · power grid · +%.0f s", gt), fs, fs, fs, WHITE);
-    DrawText(TextFormat("Stage %d/%d: %s", stage + 1, NSTAGES, STAGES[stage]), fs, fs + fs + 4, fs * 3 / 4,
-             (Color){ 255, 214, 120, 255 });
-
-    int pop = 0;
-    float pop_f = 0;
-    for (int i = 0; i < nt; i++) pop_f += T[i].pop;
-    pop = (int)pop_f;
-    int ncoast = 0, nyard = 0, nriv = 0, nwh = 0, nfac = 0, nlum = 0;
-    for (int i = 0; i < nt; i++) {
-        ncoast += T[i].coastal;
-        nyard += T[i].shipyard;
-        nriv += T[i].kind == K_RIVER;
-        nwh += T[i].kind == K_WAREHOUSE;
-        nfac += T[i].kind == K_FACTORY;
-        nlum += T[i].kind == K_LUMBER;
-    }
-    const char *l1 = TextFormat("Population %d in %d towns", pop, nt);
-    const char *l2 = TextFormat("Coastal %d · shipyards %d · river %d", ncoast, nyard, nriv);
-    const char *l3 = TextFormat("Warehouses %d · rapids works %d · forest camps %d", nwh, nfac, nlum);
-    int sw = 0;
-    const char *ls[3] = { l1, l2, l3 };
-    for (int k = 0; k < 3; k++) { int w = MeasureText(ls[k], fs * 3 / 4); if (w > sw) sw = w; }
-    int px = W - sw - fs;
-    if (px < 0) px = 0;
-    for (int k = 0; k < 3; k++) DrawText(ls[k], px, fs / 2 + k * (fs * 3 / 4 + 4), fs * 3 / 4, (Color){ 200, 214, 226, 255 });
-    if (phase == 2) {
-        float sup = 0, dem = 0;
-        int built = 0, powered = 0;
-        for (int j = 0; j < np; j++) if (PL[j].built) { sup += PL[j].mw; built++; }
-        for (int i = 0; i < nt; i++) { dem += T[i].demand; if (csup[root_of(i)] > 0) powered++; }
-        const char *p1 = TextFormat("Plants %d/%d built · %.0f MW supply · %.0f MW demand", built, np, sup, dem);
-        const char *p2 = TextFormat("Towns powered %d of %d", powered, nt);
-        int w1 = MeasureText(p1, fs * 3 / 4), w2 = MeasureText(p2, fs * 3 / 4);
-        int pw = w1 > w2 ? w1 : w2;
-        DrawText(p1, W - pw - fs, fs / 2 + 3 * (fs * 3 / 4 + 4), fs * 3 / 4, (Color){ 255, 210, 63, 255 });
-        DrawText(p2, W - pw - fs, fs / 2 + 4 * (fs * 3 / 4 + 4), fs * 3 / 4, (Color){ 255, 210, 63, 255 });
-    }
-
-    int nshow = nlog < 6 ? nlog : 6;
-    for (int k = 0; k < nshow; k++) {
-        int idx = (nlog - nshow + k) % MAXLOG;
-        DrawText(TextFormat("[P%d %d:%02d] %s", LOGP[idx], (int)LOGT[idx] / 60, (int)LOGT[idx] % 60, LOGTXT[idx]),
-                 fs / 2, H - (nshow - k + 2) * (fs * 3 / 4 + 4) - fs / 2, fs * 3 / 4, (Color){ 190, 205, 220, 220 });
-    }
+    draw_panel(W - PW, PW, H);
 }
 
 static void grid_hud(float t) {
