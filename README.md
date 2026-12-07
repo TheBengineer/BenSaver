@@ -36,9 +36,11 @@ Wayland compositors such as wlroots can use `swayidle`. On X11, the Tron screens
 its own idle trigger (see [tron/README.md](tron/README.md)); xscreensaver is not used, since
 it blacked the screen over the Tron window.
 
-## Tron spider web (C, raylib)
+## Tron scenes (C, raylib)
 
-A separate raylib screensaver: spiders weaving a glowing web. See [tron/README.md](tron/README.md).
+A separate raylib program with several scenes: Tron spiders weaving a glowing web, a Turing
+machine with its state graph, and genetic life on a pixel grid. See [tron/README.md](tron/README.md);
+the scene plans are in [docs/scenes](docs/scenes).
 
 ```bash
 ./install.sh      # builds tron/tron_web and starts it after 5 minutes idle

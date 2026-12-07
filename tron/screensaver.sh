@@ -27,7 +27,7 @@ trap stop INT TERM HUP
 pgrep -x pcmanfm-qt | xargs -r kill 2>/dev/null
 HIDDEN="$(python3 "$DIR/iconify.py" hide claude 2>/dev/null) $(python3 "$DIR/iconify.py" hide qterminal 2>/dev/null)"
 
-"$DIR/tron_web" --fullscreen "$@" &
+"$DIR/tron_web" --fullscreen --screensaver "$@" &
 child=$!
 wait "$child"
 restore_windows

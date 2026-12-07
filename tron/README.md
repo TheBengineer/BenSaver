@@ -1,9 +1,20 @@
-# Tron spider web
+# BenSaver scenes (tron_web)
 
-A raylib screensaver: vector-line spiders weave a hanging web of threads under a glowing grid.
-Threads grow from the top, branch and merge through dragged strands, and sag under a
-mass-spring fabric simulation. Green energy gathers in bigger, linked threads and feeds the
-spiders. A 10-minute cycle fades to black and starts a new web.
+One raylib program with several scenes. Each scene is a `scene_*.c` file behind the interface
+in `scene.h`:
+
+- **tron**: vector-line spiders weave a hanging web of threads under a glowing grid. Threads
+  grow from the top, branch and merge through dragged strands, and sag under a mass-spring
+  fabric simulation. Green energy gathers in bigger, linked threads and feeds the spiders.
+- **turing**: a Turing machine running a small program. The upper view is the state graph,
+  with the camera following the head; the bottom strip is the tape. Plan: `docs/scenes/turing-machine.md`.
+- **life**: genetic life on a pixel grid. Red, green and blue material diffuses over the
+  ground; organisms take colours in, convert them to energy, release waste, divide and mutate.
+  The side panel lists the populations. Plan: `docs/scenes/genetic-life.md`.
+
+Without `--scene`, a random scene is picked at boot. As a screensaver (`screensaver.sh` passes
+`--screensaver`), the scene also changes at random when a run finishes. Each run is fully
+fresh: tron about 10 minutes, turing 4 minutes, life 10 minutes, then fade to black.
 
 ## Install
 
@@ -22,9 +33,11 @@ library in `lib/`); set `RAYLIB=/path/to/prefix` to use another location.
 ## Run
 
 ```bash
-./tron_web                        # fullscreen, 3 spiders
-./tron_web --windowed             # a window instead
-./tron_web --spiders 12 --seed 7 --hud
+./tron_web                        # fullscreen, a random scene
+./tron_web --scene turing         # one scene
+./tron_web --windowed --scene life
+./tron_web --scene tron --spiders 12 --seed 7 --hud
+./tron_web --list                 # scene names
 ```
 
 Flags:
@@ -33,13 +46,17 @@ Flags:
 | --- | --- |
 | `--windowed` | open a window instead of fullscreen |
 | `--size WxH` | window size, with `--windowed` (default 1280x720) |
-| `--spiders N` | number of spiders (default 3, max 20) |
+| `--scene NAME` | run one scene (`tron`, `turing`, `life`); default is random at boot |
+| `--list` | print the scene names and exit |
+| `--screensaver` | change scene at random when a run finishes (set by the launcher) |
+| `--spiders N` | number of spiders in the tron scene (default 3, max 20) |
 | `--seed N` | random seed, for a repeatable web |
 | `--hud` | show node, thread and spider counts |
 | `--seconds N` | exit after N seconds |
 | `--shot FILE` | save one frame to FILE and exit (testing) |
 
-Fullscreen is borderless at the desktop size. The frame rate is capped at 30 FPS.
+Fullscreen is borderless at the desktop size. The frame rate is capped at 30 FPS. Scenes run
+at their own fixed simulation rate, so the frame rate does not change how fast they run.
 
 ## Idle trigger
 
@@ -68,7 +85,9 @@ other desktops.
 
 ## Files
 
-- `tron_web.c`: the simulation and drawing (one file, raylib only)
+- `main.c`: options, window, scene choice, fades and rotation
+- `scene.h`: the scene interface (name, length, init, update, draw, hud)
+- `scene_tron.c`, `scene_turing.c`, `scene_life.c`: the scenes
 - `Makefile`: builds `tron_web` against raylib (`RAYLIB=` sets the prefix)
 - `screensaver.sh`: fullscreen launcher used by the idle trigger
 - `idle_saver.py`: idle detection and start/stop

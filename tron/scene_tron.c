@@ -1,5 +1,5 @@
 /*
- * tron_web.c - Tron-style spiders weaving a hanging web, drawn as vector lines.
+ * scene_tron.c - Tron-style spiders weaving a hanging web, drawn as vector lines.
  *
  * The plane (y = 0) is a glowing grid that spiders walk on. Threads hang below it.
  * A spider works a thread from the top: each commit adds a node on the plane at the
@@ -12,12 +12,10 @@
  *
  * Fabric: nodes are verlet points, edges are springs, and the plane anchors are pinned.
  *
- * Build: see Makefile. Keys: ESC quits.
- * Flags: --seed N  --spiders N  --hud  --windowed  --size WxH  --seconds N  --shot FILE
- * Fullscreen (borderless, at desktop size) is the default; --windowed opens a window instead.
+ * This file is only the Tron scene. Options, window and scene choice are in main.c.
  */
 
-#include "raylib.h"
+#include "scene.h"
 #include "raymath.h"
 #include <math.h>
 #include <stdio.h>
@@ -598,99 +596,57 @@ static void draw_energy(void) {
     }
 }
 
-/* ---------- main ---------- */
+/* ---------- scene interface ---------- */
 
-int main(int argc, char **argv) {
-    unsigned int seed = (unsigned int)time(NULL);
-    int spiders = 0, show_hud = 0, fullscreen = 1;   /* fullscreen unless --windowed */
-    int win_w = 1280, win_h = 720;
-    float max_seconds = 0;
-    const char *shot = NULL;
+static Camera3D g_cam;
 
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = (unsigned int)atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--spiders") && i + 1 < argc) spiders = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) max_seconds = (float)atof(argv[++i]);
-        else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
-        else if (!strcmp(argv[i], "--hud")) show_hud = 1;
-        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
-        else if (!strcmp(argv[i], "--windowed")) fullscreen = 0;
-        else if (!strcmp(argv[i], "--size") && i + 1 < argc)
-            sscanf(argv[++i], "%dx%d", &win_w, &win_h);
-    }
-    srand(seed);
-    if (spiders <= 0) spiders = 3;
-    if (spiders > MAX_SPIDERS) spiders = MAX_SPIDERS;
-
-    InitWindow(win_w, win_h, "Tron Spiders");
-    if (fullscreen) ToggleBorderlessWindowed();   /* desktop-sized, no display mode change */
-    SetTargetFPS(30);   /* 30 keeps the screensaver light; the motion is slow enough for it */
-
-    init_web(spiders);
-    float cycle_t = 0;   /* seconds into the current cycle */
-
-    Camera3D cam = { 0 };
-    cam.fovy = 50.0f;
-    cam.projection = CAMERA_PERSPECTIVE;
-    cam.up = V3(0, 1, 0);
-
-    while (!WindowShouldClose()) {
-        float dt = fminf(GetFrameTime(), 0.05f);
-        if (web_full()) init_web(spiders);   /* safety valve; the thread budget normally stops this first */
-        sim_step(dt);
-        cycle_t += dt;
-
-        /* fade to black over the last few seconds, restart while black, fade back in */
-        float fade = 0;
-        if (cycle_t > CYCLE_SECS - FADE_SECS)
-            fade = (cycle_t - (CYCLE_SECS - FADE_SECS)) / FADE_SECS;
-        if (cycle_t >= CYCLE_SECS) {
-            init_web(spiders);
-            cycle_t = 0;
-            fade = 1;
-        }
-        if (cycle_t < FADE_SECS) fade = fmaxf(fade, 1.0f - cycle_t / FADE_SECS);
-
-        /* slow orbit with a gentle bob, always above the plane looking into the web */
-        float rt = (float)GetTime();
-        float ang = rt * 0.035f + 0.3f * sinf(rt * 0.011f);
-        /* keep the whole plane in view on any shape of screen: fovy is vertical, so narrow
-           windows (portrait, 4:3, ...) need the camera pulled back to fit the width */
-        float aspect = (float)GetScreenWidth() / (float)fmaxf(1.0f, (float)GetScreenHeight());
-        float radius = 48.0f * fmaxf(1.0f, 1.5f / aspect);
-        cam.position = V3(radius * cosf(ang), 22.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
-        cam.target = V3(0, -16, 0);
-
-        BeginDrawing();
-        ClearBackground((Color){ 4, 8, 14, 255 });
-        BeginMode3D(cam);
-        BeginBlendMode(BLEND_ADDITIVE);
-        draw_plane();
-        draw_web();
-        draw_spiders();
-        draw_energy();
-        EndBlendMode();
-        EndMode3D();
-        if (fade > 0)
-            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(),
-                          (Color){ 0, 0, 0, (unsigned char)(255 * clampf(fade, 0, 1)) });
-        if (show_hud) {   /* text scales with the window height */
-            int fs = GetScreenHeight() / 40;
-            int m = fs / 2;
-            DrawText(TextFormat("nodes %d | threads %d/%d | spiders %d | cycle %.0fs",
-                                g_nnodes, g_cycle_threads, THREAD_BUDGET, g_nspiders, cycle_t),
-                     m, m, fs, (Color){ 120, 220, 255, 255 });
-            DrawFPS(m, m + fs + 4);
-        }
-        if (shot && rt > 3.0f) {
-            TakeScreenshot(shot);
-            EndDrawing();
-            break;
-        }
-        EndDrawing();
-        if (max_seconds > 0 && rt > max_seconds) break;
-    }
-
-    CloseWindow();
-    return 0;
+static int spider_count(void) {
+    if (g_opt_spiders <= 0) return 3;
+    return g_opt_spiders > MAX_SPIDERS ? MAX_SPIDERS : g_opt_spiders;
 }
+
+static void tron_init(unsigned int seed) {
+    (void)seed;   /* main.c seeds rand() before the first init */
+    init_web(spider_count());
+    memset(&g_cam, 0, sizeof g_cam);
+    g_cam.fovy = 50.0f;
+    g_cam.projection = CAMERA_PERSPECTIVE;
+    g_cam.up = V3(0, 1, 0);
+}
+
+static void tron_update(float dt) {
+    if (web_full()) init_web(spider_count());   /* safety valve; the thread budget normally stops this first */
+    sim_step(dt);
+}
+
+static void tron_draw(float t) {
+    (void)t;
+    /* slow orbit with a gentle bob, always above the plane looking into the web */
+    float rt = (float)GetTime();
+    float ang = rt * 0.035f + 0.3f * sinf(rt * 0.011f);
+    /* keep the whole plane in view on any shape of screen: fovy is vertical, so narrow
+       windows (portrait, 4:3, ...) need the camera pulled back to fit the width */
+    float aspect = (float)GetScreenWidth() / (float)fmaxf(1.0f, (float)GetScreenHeight());
+    float radius = 48.0f * fmaxf(1.0f, 1.5f / aspect);
+    g_cam.position = V3(radius * cosf(ang), 22.0f + 4.0f * sinf(rt * 0.07f), radius * sinf(ang));
+    g_cam.target = V3(0, -16, 0);
+
+    BeginMode3D(g_cam);
+    BeginBlendMode(BLEND_ADDITIVE);
+    draw_plane();
+    draw_web();
+    draw_spiders();
+    draw_energy();
+    EndBlendMode();
+    EndMode3D();
+}
+
+static void tron_hud(float t) {
+    int fs = GetScreenHeight() / 40;   /* text scales with the window height */
+    int m = fs / 2;
+    DrawText(TextFormat("nodes %d | threads %d/%d | spiders %d | cycle %.0fs",
+                        g_nnodes, g_cycle_threads, THREAD_BUDGET, g_nspiders, t),
+             m, m, fs, (Color){ 120, 220, 255, 255 });
+}
+
+const Scene scene_tron = { "tron", CYCLE_SECS, tron_init, tron_update, tron_draw, tron_hud };
