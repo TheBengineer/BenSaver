@@ -586,7 +586,8 @@ static int water_path(int from, int to, int *out, int maxn) {
             int nx = x + DX[k], ny = y + DY[k];
             if (nx < 0 || ny < 0 || nx >= GW || ny >= GH) continue;
             int j = ny * GW + nx;
-            if ((Land[j] && !River[j]) || prv[j] != -2) continue;   /* ships use the sea and the rivers */
+            /* ships use the sea and the river below the rapids; the rapids are a choke point they cannot pass */
+            if ((Land[j] && !(River[j] && !Fast[j])) || prv[j] != -2) continue;
             prv[j] = i;
             q[qt++] = j;
         }
