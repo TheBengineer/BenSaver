@@ -19,32 +19,40 @@
 #define TAPE_HOME   2048        /* the head starts here, in the middle of the tape */
 #define STEP_SECS   0.55f       /* time per machine step */
 #define HALT_PAUSE  3.0f        /* seconds to show a halted machine before the next program */
-#define BLOCK_W     0.9f        /* block size in layout units (the layout spans about -1..1) */
-#define BLOCK_H     0.46f
+#define BLOCK_W     1.1f        /* block size in layout units */
+#define BLOCK_H     0.5f
+#define SEP_X       (BLOCK_W * 1.35f)   /* centres closer than this in x and y count as overlapping */
+#define SEP_Y       (BLOCK_H * 1.7f)
+#define ZOOM_FRAC   0.30f       /* pixels per layout unit, as a fraction of the smaller screen side */
 #define LAYOUT_ITERS 300
 #define SCENE_SECS  240.0f
 
 typedef struct { int write, move, next; } Rule;     /* move -1 = left, +1 = right */
 typedef struct { const char *name; int nstates; Rule rule[MAX_STATES][2]; } Program;
 
-/* Programs checked by simulation (docs/scenes/turing-machine.md). Columns: read 0, read 1.
-   Wander 3 was found by random search: no halt in 20000 steps, 40+ ones after 2000 steps. */
+/* Programs, checked by simulation (docs/scenes/turing-machine.md). Columns: read 0, read 1.
+   Busy beavers are the classic halting machines that write the most 1s for their state count. */
 static const Program PROGRAMS[] = {
-    { "busy beaver 2 (halts)", 2,
+    { "Busy Beaver 2 (Rado 1962): 4 ones, halts", 2,
       { { { 1, +1, 1 }, { 1, -1, 1 } },
         { { 1, -1, 0 }, { 1, +1, HALT_STATE } } } },
-    { "busy beaver 3 (halts)", 3,
+    { "Busy Beaver 3 (Lin & Rado 1965): 6 ones, halts", 3,
       { { { 1, +1, 1 }, { 1, -1, 2 } },
         { { 1, -1, 0 }, { 1, +1, 1 } },
         { { 1, -1, 1 }, { 1, +1, HALT_STATE } } } },
-    { "wander 3 (no halt)", 3,
+    { "Busy Beaver 4 (Brady 1983): 13 ones, halts", 4,
+      { { { 1, +1, 1 }, { 1, -1, 1 } },
+        { { 1, -1, 0 }, { 0, -1, 2 } },
+        { { 1, +1, HALT_STATE }, { 1, -1, 3 } },
+        { { 1, +1, 3 }, { 0, +1, 0 } } } },
+    { "Wanderer (found by search): never halts", 3,
       { { { 0, +1, 1 }, { 1, -1, 0 } },
         { { 1, +1, 2 }, { 1, -1, 1 } },
         { { 1, +1, 1 }, { 1, -1, 0 } } } },
 };
 #define NPROGRAMS ((int)(sizeof PROGRAMS / sizeof PROGRAMS[0]))
 
-static const char *STATE_NAMES = "ABC";
+static const char *STATE_NAMES = "ABCD";
 
 /* ---- run state ---- */
 static int   g_prog;                       /* index into PROGRAMS */
@@ -67,13 +75,14 @@ static float frand(float a, float b) { return a + (b - a) * ((float)rand() / (fl
 static int node_of(int state, int nstates) { return state == HALT_STATE ? nstates : state; }
 
 /* Force-directed layout: states repel, connected nodes pull toward a rest length, and a weak
-   pull keeps the graph centred. Normalised so the largest coordinate is 1. */
+   pull keeps the graph centred. Then a separation pass pushes any overlapping blocks apart,
+   so no two blocks overlap and the arrows into each block stay visible. */
 static void layout(const Program *p) {
     int n = p->nstates + 1;
     Vector2 vel[MAX_STATES + 1] = { 0 };
     for (int i = 0; i < n; i++) {
         float a = 2.0f * 3.14159265f * (float)i / (float)n;
-        g_node[i] = (Vector2){ cosf(a) + frand(-0.05f, 0.05f), sinf(a) + frand(-0.05f, 0.05f) };
+        g_node[i] = (Vector2){ 1.8f * cosf(a) + frand(-0.05f, 0.05f), 1.8f * sinf(a) + frand(-0.05f, 0.05f) };
     }
     for (int it = 0; it < LAYOUT_ITERS; it++) {
         Vector2 f[MAX_STATES + 1] = { 0 };
@@ -81,7 +90,7 @@ static void layout(const Program *p) {
             for (int j = i + 1; j < n; j++) {
                 float dx = g_node[i].x - g_node[j].x, dy = g_node[i].y - g_node[j].y;
                 float d = sqrtf(dx * dx + dy * dy) + 0.01f;
-                float rep = 0.5f / (d * d);
+                float rep = 1.2f / (d * d);
                 f[i].x += dx / d * rep; f[i].y += dy / d * rep;
                 f[j].x -= dx / d * rep; f[j].y -= dy / d * rep;
             }
@@ -91,7 +100,7 @@ static void layout(const Program *p) {
                 if (a == b) continue;
                 float dx = g_node[b].x - g_node[a].x, dy = g_node[b].y - g_node[a].y;
                 float d = sqrtf(dx * dx + dy * dy) + 0.01f;
-                float k = 0.2f * (d - 1.1f);
+                float k = 0.2f * (d - 1.8f);
                 f[a].x += dx / d * k; f[a].y += dy / d * k;
                 f[b].x -= dx / d * k; f[b].y -= dy / d * k;
             }
@@ -103,9 +112,30 @@ static void layout(const Program *p) {
             g_node[i].y += vel[i].y * 0.5f;
         }
     }
-    float m = 1e-3f;
-    for (int i = 0; i < n; i++) m = fmaxf(m, fmaxf(fabsf(g_node[i].x), fabsf(g_node[i].y)));
-    for (int i = 0; i < n; i++) { g_node[i].x /= m; g_node[i].y /= m; }
+    /* separation: push overlapping blocks apart along the axis of least overlap */
+    for (int pass = 0; pass < 500; pass++) {
+        int moved = 0;
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++) {
+                float dx = g_node[j].x - g_node[i].x, dy = g_node[j].y - g_node[i].y;
+                float ox = SEP_X - fabsf(dx), oy = SEP_Y - fabsf(dy);
+                if (ox <= 0 || oy <= 0) continue;
+                moved = 1;
+                if (ox < oy) {
+                    float push = (dx >= 0 ? 1.0f : -1.0f) * (ox * 0.5f + 0.01f);
+                    g_node[i].x -= push; g_node[j].x += push;
+                } else {
+                    float push = (dy >= 0 ? 1.0f : -1.0f) * (oy * 0.5f + 0.01f);
+                    g_node[i].y -= push; g_node[j].y += push;
+                }
+            }
+        if (!moved) break;
+    }
+    /* centre the graph on the origin so the first camera position is sensible */
+    float cx = 0, cy = 0;
+    for (int i = 0; i < n; i++) { cx += g_node[i].x; cy += g_node[i].y; }
+    cx /= n; cy /= n;
+    for (int i = 0; i < n; i++) { g_node[i].x -= cx; g_node[i].y -= cy; }
 }
 
 static void start_program(int prog) {
@@ -116,7 +146,7 @@ static void start_program(int prog) {
     g_state = 0;
     g_steps = 0;
     g_halt_timer = 0;
-    g_step_timer = STEP_SECS * 1.5f;   /* a short pause before the first step */
+    g_step_timer = STEP_SECS;          /* every step, including the first, takes STEP_SECS */
     g_flash = 0;
     layout(&PROGRAMS[prog]);
     g_cam_target = g_node[0];
@@ -221,7 +251,7 @@ static void turing_draw(float t) {
     int W = GetScreenWidth(), H = GetScreenHeight();
     int tape_h = (int)fminf(fmaxf(H * 0.2f, 80.0f), 220.0f);
     int up_h = H - tape_h;
-    float zoom = fminf((float)W, (float)up_h) * 0.42f;   /* pixels per layout unit */
+    float zoom = fminf((float)W, (float)up_h) * ZOOM_FRAC;   /* pixels per layout unit */
 
     /* ---- upper view: state graph ---- */
     Camera2D cam = { 0 };

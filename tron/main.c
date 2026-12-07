@@ -8,7 +8,7 @@
  *
  * Keys: ESC quits.
  * Flags: --scene NAME  --list  --screensaver  --seed N  --spiders N  --hud
- *        --windowed  --size WxH  --seconds N  --shot FILE
+ *        --windowed  --size WxH  --seconds N  --shot FILE  --shot-after N
  * Fullscreen (borderless, at desktop size) is the default; --windowed opens a window instead.
  */
 
@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
     int show_hud = 0, fullscreen = 1, screensaver = 0;
     int win_w = 1280, win_h = 720;
     float max_seconds = 0;
+    float shot_after = SHOT_AFTER;
     const char *shot = NULL;
     const char *scene_name = NULL;
 
@@ -60,6 +61,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) scene_name = argv[++i];
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) max_seconds = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+        else if (!strcmp(argv[i], "--shot-after") && i + 1 < argc) shot_after = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--hud")) show_hud = 1;
         else if (!strcmp(argv[i], "--screensaver")) screensaver = 1;
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = 1;
@@ -120,7 +122,7 @@ int main(int argc, char **argv) {
                      (Color){ 120, 220, 255, 255 });
             DrawFPS(m, m + fs + 4);
         }
-        if (shot && t > SHOT_AFTER) {
+        if (shot && elapsed > shot_after) {
             rlDrawRenderBatchActive();   /* flush queued draws (HUD text) so the capture has them */
             TakeScreenshot(shot);
             EndDrawing();

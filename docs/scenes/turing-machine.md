@@ -26,27 +26,29 @@ is now in. The tape slides with the head, so the two views move together.
 - One step = read, write, move, change state. Steps run at 3 per second (`STEP_SECS`).
 - When the machine halts, HALT shows for 3 seconds, then the next program starts on a blank tape.
 
-Programs, checked by simulation. A step is one transition, including the one into HALT.
+Programs, checked by simulation. A step is one transition, including the one into HALT. The
+program is picked at random at boot and each halt moves on to the next one in the list.
 
-| Name | States | Behaviour | Checked |
+| Name | States | Result | Checked |
 | --- | --- | --- | --- |
-| busy beaver 2 | A, B | halts after 6 transitions, 4 ones | simulation |
-| busy beaver 3 | A, B, C | halts after 13 transitions, 6 ones (a 14-step counting convention also exists) | simulation |
-| wander 3 | A, B, C | no halt in 20000 steps; 40+ ones after 2000 steps; all three states visited | random search |
+| Busy Beaver 2 (Rado 1962) | A, B | 4 ones, halts after 6 steps | simulation |
+| Busy Beaver 3 (Lin & Rado 1965) | A, B, C | 6 ones, halts after 13 steps | simulation |
+| Busy Beaver 4 (Brady 1983) | A, B, C, D | 13 ones, halts after 107 steps | simulation |
+| Wanderer (found by search) | A, B, C | never halts; 40+ ones after 2000 steps | random search |
 
 Tables, as `read 0 / read 1`, each entry `write move next`:
 
 ```
-busy beaver 2:  A: 1R B / 1L B     B: 1L A / 1R HALT
-busy beaver 3:  A: 1R B / 1L C     B: 1L A / 1R B     C: 1L B / 1R HALT
-wander 3:       A: 0R B / 1L A     B: 1R C / 1L B     C: 1R B / 1L A
+Busy Beaver 2:  A: 1R B / 1L B     B: 1L A / 1R HALT
+Busy Beaver 3:  A: 1R B / 1L C     B: 1L A / 1R B     C: 1L B / 1R HALT
+Busy Beaver 4:  A: 1R B / 1L B     B: 1L A / 0L C     C: 1R HALT / 1L D     D: 1R D / 0R A
+Wanderer:       A: 0R B / 1L A     B: 1R C / 1L B     C: 1R B / 1L A
 ```
 
-Busy beaver 4 is not included. A table I tried did not halt, so I dropped it rather than guess.
-Add it only with a verified table.
+Busy beavers are the classic halting machines that write the most 1s for their state count. The
+Wanderer is one of a random search's results, not a classic.
 
-A first draft used a different "wander" machine that never wrote a 1, so the tape stayed empty.
-The review caught it; the random search now requires ones.
+When a program halts it shows HALT for 3 seconds, then the next program starts on a blank tape.
 
 ## Layout
 
