@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid Nation: economy and power prototype</title>
+<style>
+  body{margin:0;background:#0d1117;color:#d6dde6;font:13px/1.35 system-ui,sans-serif;display:flex;height:100vh;overflow:hidden}
+  #wrap{flex:1;display:flex;align-items:center;justify-content:center;min-width:0;background:#05080c}
+  canvas{max-width:100%;max-height:100vh;width:auto;height:auto;aspect-ratio:160/110;background:#000}
+  #side{width:320px;padding:12px;box-sizing:border-box;background:#11161d;overflow:auto;border-left:1px solid #222c38;display:flex;flex-direction:column;gap:8px}
+  h1{font-size:16px;margin:0}
+  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  button,input{background:#1d2630;color:#d6dde6;border:1px solid #2e3b48;border-radius:4px;padding:4px 8px;font:inherit}
+  button{cursor:pointer}
+  button.on{background:#2d5a86;border-color:#4a7fb0}
+  input{width:110px}
+  #phase{font-size:17px;font-weight:600}
+  #bar{height:8px;background:#1d2630;border-radius:4px;overflow:hidden}
+  #barfill{height:100%;background:#4aa3ff;width:0}
+  #clock,#stats{color:#b7c4d1}
+  #stats b{color:#fff}
+  #log{font-size:12px;color:#9fb0c0;height:230px;overflow:auto;border-top:1px solid #222c38;padding-top:6px}
+  #log div{margin-bottom:3px}
+  .legend{display:grid;grid-template-columns:1fr 1fr;gap:3px 8px;font-size:12px;color:#9fb0c0}
+  .legend span{display:inline-block;width:10px;height:10px;margin-right:5px;vertical-align:middle;border-radius:2px}
+  #status{font-size:11px;color:#58677a}
+  #hud{font-size:12px;color:#9fb0c0}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="660"></canvas></div>
+<div id="side">
+  <h1>Grid Nation <span style="font-weight:400;color:#7d8a99">prototype</span></h1>
+  <div id="phase">Phase 1 · Pre-population</div>
+  <div id="bar"><div id="barfill"></div></div>
+  <div id="clock"></div>
+  <div class="row">
+    <button id="pause">Pause</button>
+    <button class="sp" data-sp="1">1×</button>
+    <button class="sp" data-sp="4">4×</button>
+    <button class="sp" data-sp="16">16×</button>
+    <button class="sp" data-sp="64">64×</button>
+  </div>
+  <div class="row">
+    <label>Seed <input id="seed" type="number" min="1" step="1"></label>
+    <button id="regen">New map</button>
+  </div>
+  <div id="stats"></div>
+  <div class="legend" id="legend"></div>
+  <div id="log"></div>
+  <div id="status"></div>
+</div>
+<script>
+(() => {
+'use strict';
+// ---------------------------------------------------------------- constants
+const W = 160, H = 110, CELL = 6;           // grid cells; canvas is 960x660
+const SIM_DT = 0.25;                         // simulated seconds per step
+const P1_LEN = 150, P2_LEN = 180;            // simulated seconds per phase
+const CAP = {village:260, port:700, shipyard:900, lumber:320, river:300, warehouse:450, factory:600};
+const DX = [1,1,0,-1,-1,-1,0,1], DY = [0,1,1,1,0,-1,-1,-1];
+const TAU = Math.PI * 2;
+const C_GRASS = [84,128,64], C_HILL = [140,127,87], C_MTN = [185,177,160];
+const NAMES = ['Al','Bor','Cal','Del','Esk','Fen','Gar','Hol','Ivo','Jun','Kel','Lom','Mar','Nor','Ost','Pell','Rav','Sol','Tor','Ula','Vey','Wen','Yar','Zed'];
+const ENDS = ['ford','mouth','holm','by','wick','stad','haven','dale','mere','burg'];
+
+const $ = id => document.getElementById(id);
+const cv = $('c'), g = cv.getContext('2d');
+const params = new URLSearchParams(location.search);
+let errors = 0;
+let lastError = '';
+window.addEventListener('error', e => { errors++; lastError = e.message; });
+
+// ---------------------------------------------------------------- random
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function makeNoise(rnd) {                    // seeded value noise on a 256x256 lattice
+  const P = new Float32Array(65536);
+  for (let i = 0; i < P.length; i++) P[i] = rnd();
+  return (x, y) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const h = (a, b) => P[(a & 255) | ((b & 255) << 8)];
+    const a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+}
+function fbm(n, x, y, oct) {
+  let s = 0, amp = 0.5, f = 1, norm = 0;
+  for (let i = 0; i < oct; i++) { s += amp * n(x * f, y * f); norm += amp; amp *= 0.5; f *= 2.02; }
+  return s / norm;
+}
+function mix(a, b, t) { return a.map((v, k) => v + (b[k] - v) * t); }
+function rgb(c) { return `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`; }
+
+// ---------------------------------------------------------------- map generation
+let M = null;      // static map data for the current seed
+let base = null;   // pre-rendered terrain canvas
+
+function generate(seed) {
+  const rnd = mulberry32(seed);
+  const nA = makeNoise(rnd), nB = makeNoise(rnd), nC = makeNoise(rnd);
+  const N = W * H;
+
+  // continent: a few overlapping lobes plus ragged noise
+  const lobes = [];
+  const nl = 2 + Math.floor(rnd() * 3);
+  for (let i = 0; i < nl; i++) lobes.push({ x: W * (0.25 + 0.5 * rnd()), y: H * (0.25 + 0.5 * rnd()), r: Math.min(W, H) * (0.26 + 0.2 * rnd()) });
+  const e = new Float32Array(N);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let m = -1;
+    for (const l of lobes) { const d = Math.hypot(x - l.x, y - l.y) / l.r; m = Math.max(m, 1 - d * d); }
+    e[y * W + x] = 0.85 * m + 0.42 * fbm(nA, x / 12, y / 12, 5) + 0.10 * fbm(nB, x / 4, y / 4, 2);
+  }
+  // sea level chosen so ~40% of cells are land
+  const sea = Float32Array.from(e).sort()[Math.floor(N * 0.6)];
+  const land = new Uint8Array(N);
+  for (let i = 0; i < N; i++) land[i] = e[i] >= sea ? 1 : 0;
+
+  // distance from the sea (4-neighbour steps)
+  const dSea = new Int32Array(N).fill(-1);
+  const q = [];
+  for (let i = 0; i < N; i++) if (!land[i]) { dSea[i] = 0; q.push(i); }
+  for (let h = 0; h < q.length; h++) {
+    const i = q[h], x = i % W, y = (i / W) | 0;
+    for (const [ax, ay] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const nx = x + ax, ny = y + ay;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const j = ny * W + nx;
+      if (dSea[j] < 0) { dSea[j] = dSea[i] + 1; q.push(j); }
+    }
+  }
+
+  // rivers: steepest-descent receivers, then flow accumulation
+  // depression filling (priority flood from the sea) so every land cell drains somewhere
+  const ef = Float32Array.from(e);
+  const doneF = new Uint8Array(N);
+  const hp = [];
+  const hpush = (k, i) => {
+    hp.push([k, i]);
+    let c = hp.length - 1;
+    while (c > 0) { const p = (c - 1) >> 1; if (hp[p][0] <= hp[c][0]) break; [hp[p], hp[c]] = [hp[c], hp[p]]; c = p; }
+  };
+  const hpop = () => {
+    const top = hp[0], last = hp.pop();
+    if (hp.length) {
+      hp[0] = last;
+      let c = 0;
+      for (;;) {
+        const l = 2 * c + 1, r = l + 1; let m = c;
+        if (l < hp.length && hp[l][0] < hp[m][0]) m = l;
+        if (r < hp.length && hp[r][0] < hp[m][0]) m = r;
+        if (m === c) break;
+        [hp[m], hp[c]] = [hp[c], hp[m]]; c = m;
+      }
+    }
+    return top;
+  };
+  for (let i = 0; i < N; i++) if (!land[i]) { doneF[i] = 1; hpush(e[i], i); }
+  while (hp.length) {
+    const [, i] = hpop();
+    const x = i % W, y = (i / W) | 0;
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k], ny = y + DY[k];
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const j = ny * W + nx;
+      if (doneF[j]) continue;
+      doneF[j] = 1;
+      ef[j] = Math.max(e[j], ef[i] + 1e-4);
+      hpush(ef[j], j);
+    }
+  }
+
+  const idx = [];
+  for (let i = 0; i < N; i++) if (land[i]) idx.push(i);
+  idx.sort((a, b) => ef[b] - ef[a]);               // high to low (filled surface)
+  const recv = new Int32Array(N).fill(-1);
+  for (const i of idx) {
+    const x = i % W, y = (i / W) | 0;
+    let best = -1, bv = ef[i];
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k], ny = y + DY[k];
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const j = ny * W + nx;
+      if (ef[j] < bv) { bv = ef[j]; best = j; }
+    }
+    recv[i] = best;
+  }
+  const acc = new Float32Array(N).fill(1);
+  for (const i of idx) { const r = recv[i]; if (r >= 0 && land[r]) acc[r] += acc[i]; }
+  const accs = idx.map(i => acc[i]).sort((a, b) => a - b);
+  const thr = Math.max(12, accs[Math.floor(accs.length * 0.975)]);
+  const river = new Uint8Array(N), major = new Uint8Array(N);
+  for (const i of idx) if (acc[i] >= thr) { river[i] = 1; if (acc[i] >= 2 * thr) major[i] = 1; }
+
+  // steps from each cell to the sea along the river (Infinity if not on a sea-reaching river)
+  const toSea = new Float32Array(N).fill(Infinity);
+  for (let k = idx.length - 1; k >= 0; k--) {
+    const i = idx[k], r = recv[i];
+    if (r < 0) continue;
+    if (!land[r]) toSea[i] = 1;
+    else if (isFinite(toSea[r])) toSea[i] = toSea[r] + 1;
+  }
+
+  // rapids: the steepest 30% of river cells (drop to the next cell)
+  const slope = new Float32Array(N), rs = [];
+  for (const i of idx) if (river[i] && recv[i] >= 0) { slope[i] = e[i] - e[recv[i]]; rs.push(slope[i]); }
+  rs.sort((a, b) => a - b);
+  const sQ = rs[Math.floor(rs.length * 0.7)] || 0;
+  const fast = new Uint8Array(N);
+  for (const i of idx) if (river[i] && slope[i] >= sQ && slope[i] > 0) fast[i] = 1;
+  const fastCells = idx.filter(i => fast[i]);
+  const riverCells = idx.filter(i => river[i] && isFinite(toSea[i]));
+
+  // river-mouth warehouse sites: first rapids upstream of a slow reach, near the sea
+  let ws = riverCells.filter(i => fast[i] && recv[i] >= 0 && !fast[recv[i]] && toSea[i] <= 30);
+  if (!ws.length) ws = fastCells.filter(i => isFinite(toSea[i])).sort((a, b) => toSea[a] - toSea[b]).slice(0, 20);
+  ws.sort((a, b) => toSea[a] - toSea[b]);
+  const wsites = [];
+  for (const i of ws) {
+    const x = i % W, y = (i / W) | 0;
+    if (wsites.every(j => Math.hypot((j % W) - x, ((j / W) | 0) - y) >= 10)) wsites.push(i);
+    if (wsites.length >= 6) break;
+  }
+
+  // hydro choke points: strongest fast major-river cells, spaced apart
+  const hc = fastCells.filter(i => major[i]).sort((a, b) => acc[b] * slope[b] - acc[a] * slope[a]);
+  const hydro = [];
+  for (const i of hc) {
+    const x = i % W, y = (i / W) | 0;
+    if (hydro.every(j => Math.hypot((j % W) - x, ((j / W) | 0) - y) >= 8)) hydro.push(i);
+    if (hydro.length >= 40) break;
+  }
+
+  // forest
+  const forest = new Float32Array(N);
+  for (const i of idx) {
+    if (river[i]) continue;
+    const x = i % W, y = (i / W) | 0;
+    const d = (fbm(nC, x / 7, y / 7, 3) - 0.58) * 3.5;
+    if (d > 0) forest[i] = Math.min(1, d);
+  }
+
+  // ore and coal pockets, inland of the coast
+  const pockets = [];
+  const pc = idx.filter(i => !river[i] && dSea[i] >= 5 && e[i] - sea > 0.05);
+  for (let k = 0; k < 6 && pc.length; k++) {
+    for (let tries = 0; tries < 200; tries++) {
+      const i = pc[Math.floor(rnd() * pc.length)], x = i % W, y = (i / W) | 0;
+      if (pockets.every(p => Math.hypot(p.x - x, p.y - y) >= 16)) { pockets.push({ x, y, kind: k % 2 === 0 ? 'coal' : 'ore' }); break; }
+    }
+  }
+
+  // land cells beside a sea-reaching river (where settlers push upriver)
+  const riverSide = new Uint8Array(N);
+  for (const i of idx) {
+    if (river[i]) continue;
+    const x = i % W, y = (i / W) | 0;
+    for (let k = 0; k < 8; k++) {
+      const nx = x + DX[k], ny = y + DY[k];
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+      const j = ny * W + nx;
+      if (river[j] && isFinite(toSea[j])) { riverSide[i] = 1; break; }
+    }
+  }
+
+  return { e, sea, land, dSea, recv, acc, river, major, fast, toSea, slope, forest, pockets,
+           wsites, hydro, fastCells, riverCells, riverSide, thr };
+}
+
+function buildBase() {
+  base = document.createElement('canvas');
+  base.width = W * CELL; base.height = H * CELL;
+  const b = base.getContext('2d');
+  let maxH = 0;
+  for (let i = 0; i < W * H; i++) if (M.land[i]) maxH = Math.max(maxH, M.e[i] - M.sea);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, h = M.e[i] - M.sea;
+    let col;
+    if (!M.land[i]) { const dep = -h; col = dep > 0.14 ? '#0a2b4a' : dep > 0.06 ? '#124170' : '#1f5f8c'; }
+    else if (M.river[i]) col = M.fast[i] ? '#b8ecff' : '#2c6fae';
+    else if (h < 0.02) col = '#d8c68e';
+    else {
+      const t = Math.min(1, h / (maxH * 0.9));
+      col = t < 0.5 ? rgb(mix(C_GRASS, C_HILL, t / 0.5)) : rgb(mix(C_HILL, C_MTN, Math.min(1, (t - 0.5) / 0.4)));
+    }
+    b.fillStyle = col;
+    b.fillRect(x * CELL, y * CELL, CELL, CELL);
+    if (M.land[i] && !M.river[i] && M.forest[i] > 0) {
+      b.fillStyle = `rgba(18,64,30,${(0.35 + 0.55 * M.forest[i]).toFixed(2)})`;
+      b.fillRect(x * CELL, y * CELL, CELL, CELL);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- sim state
+let S = null;          // dynamic state for the current run
+let speed = Number(params.get('speed')) || 1;
+let paused = false;
+
+function logMsg(text) {
+  S.log.push({ t: S.t, phase: S.phase, text });
+  if (S.log.length > 300) S.log.shift();
+}
+function pickWeighted(arr, w) {
+  let s = 0;
+  for (const a of arr) s += w(a);
+  let r = S.rnd() * s;
+  for (const a of arr) { r -= w(a); if (r <= 0) return a; }
+  return arr[arr.length - 1];
+}
+function townName() {
+  return NAMES[Math.floor(S.rnd() * NAMES.length)] + ENDS[Math.floor(S.rnd() * ENDS.length)];
+}
+function distOK(x, y, minD) {
+  for (const t of S.towns) if (Math.hypot(t.x - x, t.y - y) < minD) return false;
+  return true;
+}
+function addTown(x, y, kind, pop) {
+  const t = { id: S.towns.length, x, y, i: y * W + x, kind, pop, cap: CAP[kind], shipyard: false,
+              linked: false, name: townName(), demand: 0, comp: null, coastal: M.dSea[y * W + x] === 1 };
+  S.towns.push(t);
+  return t;
+}
+// random land cell within r of (cx,cy) that passes ok(i) and is minD from other towns
+function findSite(cx, cy, r, minD, ok) {
+  for (let k = 0; k < 80; k++) {
+    const x = Math.round(cx + (S.rnd() * 2 - 1) * r), y = Math.round(cy + (S.rnd() * 2 - 1) * r);
+    if (x < 0 || y < 0 || x >= W || y >= H) continue;
+    const i = y * W + x;
+    if (!M.land[i] || M.river[i] || !ok(i)) continue;
+    if (!distOK(x, y, minD)) continue;
+    return { x, y, i };
+  }
+  return null;
+}
+function newSim(seed) {
+  M = generate(seed);
+  buildBase();
+  S = {
+    seed, rnd: mulberry32((seed ^ 0x9e3779b9) >>> 0),
+    phase: 1, t: 0, year: 1, done: false, era: 'Pre-industrial',
+    towns: [], plants: [], edges: [], ships: [], wagons: [], timber: [], pend: [],
+    log: [], nextBud: 2, nextLumber: 14, nextRiver: 24, nextWare: 40,
+    pockets: M.pockets.map(p => ({ ...p, disc: false })),
+    p2: { planT: 1, cur: null, lineT: 0, firstLinked: false, buildsDone: 0 },
+    comps: [], wagonsDue: 0,
+  };
+  const starts = [];
+  for (let tries = 0; tries < 4000 && starts.length < 3; tries++) {
+    const i = (S.rnd() * W * H) | 0;
+    if (!M.land[i] || M.dSea[i] !== 1) continue;
+    const x = i % W, y = (i / W) | 0;
+    if (starts.every(s => Math.hypot(s.x - x, s.y - y) > 25)) starts.push({ x, y });
+  }
+  for (const s of starts) addTown(s.x, s.y, 'village', 20);
+  logMsg(`Seed ${seed}: ${starts.length} fishing villages on the coast. Pre-population begins.`);
+  if (!starts.length) logMsg('Warning: no coast found for this seed; try another.');
+  const coastal = M.dSea.reduce((n, d) => n + (d === 1 ? 1 : 0), 0);
+  logMsg(`Map: ${coastal} coast cells, ${M.riverCells.length} river cells on the sea, ${M.wsites.length} warehouse sites, ${M.hydro.length} dam sites, ${M.pockets.length} ore/coal pockets.`);
+}
+
+// ---------------------------------------------------------------- phase 1: pre-population
+function stepP1(dt) {
+  const t = S.t;
+  S.year = 1 + Math.floor(t * 20);
+
+  // growth
+  for (const tw of S.towns) tw.pop += dt * 0.035 * tw.pop * (1 - tw.pop / tw.cap);
+
+  // coastal budding: fishing villages spread along the coast
+  if (t >= S.nextBud) {
+    S.nextBud = t + 3 + S.rnd() * 3;
+    const coast = S.towns.filter(tw => tw.coastal && tw.kind !== 'lumber');
+    if (coast.length && S.towns.length < 130) {
+      const src = pickWeighted(coast, tw => tw.pop);
+      const p = findSite(src.x, src.y, 12, 5, i => M.dSea[i] === 1);
+      if (p) addTown(p.x, p.y, 'village', 14);
+    }
+  }
+
+  // villages grow into trading ports
+  for (const tw of S.towns) {
+    if (tw.kind === 'village' && tw.pop > 110) {
+      tw.kind = 'port'; tw.cap = Math.max(tw.cap, CAP.port);
+      logMsg(`${tw.name} becomes a trading port`);
+    }
+  }
+
+  // inland lumber camps in big forests
+  if (t >= S.nextLumber) {
+    S.nextLumber = t + 9 + S.rnd() * 6;
+    const nLum = S.towns.filter(tw => tw.kind === 'lumber').length;
+    if (t >= 16 && nLum < 7) {
+      const p = findSite(W / 2, H / 2, Math.max(W, H), 10, i => M.forest[i] > 0.2 && M.dSea[i] >= 6);
+      if (p) {
+        const tw = addTown(p.x, p.y, 'lumber', 12);
+        logMsg(`Loggers settle ${tw.name} in the forest, ${M.dSea[p.i]} cells inland`);
+      }
+    }
+  }
+
+  // timber: a lumber camp that is big enough sends timber to a coastal shipyard
+  for (const lu of S.towns) {
+    if (lu.kind !== 'lumber' || lu.linked || lu.pop < 35) continue;
+    const coastal = S.towns.filter(tw => tw.coastal && tw.kind !== 'lumber' && tw.kind !== 'river' && tw.pop >= 40);
+    if (!coastal.length) continue;
+    const tgt = coastal.reduce((b, c) => (Math.hypot(c.x - lu.x, c.y - lu.y) < Math.hypot(b.x - lu.x, b.y - lu.y) ? c : b));
+    lu.linked = true;
+    S.timber.push({ from: lu, to: tgt, p: 0 });
+    if (!tgt.shipyard) {
+      tgt.shipyard = true;
+      if (tgt.kind === 'village') tgt.kind = 'port';
+      tgt.cap = CAP.shipyard;
+      logMsg(`Timber from ${lu.name} reaches ${tgt.name}: a shipyard springs up on the coast`);
+    }
+  }
+
+  // population spreads upriver
+  if (t >= S.nextRiver && S.towns.filter(tw => tw.kind === 'river').length < 16) {
+    S.nextRiver = t + 5 + S.rnd() * 3;
+    const src = S.towns.filter(tw => tw.kind !== 'lumber' && tw.pop > 40);
+    if (src.length) {
+      const s = pickWeighted(src, tw => tw.pop);
+      const p = findSite(s.x, s.y, 14, 5, i => M.riverSide[i] === 1);
+      if (p) {
+        const tw = addTown(p.x, p.y, 'river', 12);
+        logMsg(`Settlers push up the river to ${tw.name}`);
+      }
+    }
+  }
+
+  // ships unload at river-mouth warehouses on the first rapids
+  if (t >= S.nextWare) {
+    S.nextWare = t + 9 + S.rnd() * 4;
+    const ports = S.towns.filter(tw => tw.kind === 'port' && tw.pop >= 60);
+    const free = M.wsites.filter(i => !S.towns.some(tw => Math.hypot(tw.x - (i % W), tw.y - ((i / W) | 0)) < 6));
+    if (ports.length && free.length) {
+      let best = null, bd = 1e9, bp = null;
+      for (const i of free) for (const p of ports) {
+        const d = Math.hypot(p.x - (i % W), p.y - ((i / W) | 0));
+        if (d < bd) { bd = d; best = i; bp = p; }
+      }
+      const wh = addTown(best % W, (best / W) | 0, 'warehouse', 25);
+      S.ships.push({ path: shipPath(bp, wh), p: 0, wh, port: bp, done: false });
+      logMsg(`Ships from ${bp.name} unload at ${wh.name}, a river-mouth warehouse where the river turns fast`);
+    }
+  }
+
+  // ore and coal: a town near a pocket means prospectors strike it, and the industrial revolution starts there
+  for (const p of S.pockets) {
+    if (p.disc) continue;
+    if (S.towns.some(tw => Math.hypot(tw.x - p.x, tw.y - p.y) <= 9)) {
+      p.disc = true;
+      p.at = t;
+      logMsg(`Prospectors strike ${p.kind} at ${p.x},${p.y}`);
+      if (S.era === 'Pre-industrial') {
+        S.era = 'Industrial revolution';
+        logMsg('An industrial revolution starts around the first mines');
+      }
+      S.pend.push({ p, at: t + 4 });
+    }
+  }
+  for (let k = S.pend.length - 1; k >= 0; k--) {
+    if (t >= S.pend[k].at) { buildFactory(S.pend[k].p); S.pend.splice(k, 1); }
+  }
+}
+
+function shipPath(port, wh) {                  // sea mouth first, then up the river to the warehouse
+  const pts = [{ x: port.x, y: port.y }];
+  const chain = [];
+  let c = wh.i, guard = 0;
+  while (c >= 0 && M.land[c] && guard++ < 400) { chain.push(c); c = M.recv[c]; }
+  if (c >= 0) chain.push(c);
+  for (let k = chain.length - 1; k >= 0; k--) pts.push({ x: chain[k] % W, y: (chain[k] / W) | 0 });
+  return pts;
+}
+
+function buildFactory(p) {
+  let best = -1, bd = 45;
+  for (const i of M.fastCells) {
+    const d = Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y);
+    if (d < bd && distOK(i % W, (i / W) | 0, 4)) { bd = d; best = i; }
+  }
+  if (best < 0) {
+    bd = 45;
+    for (const i of M.riverCells) {
+      const d = Math.hypot((i % W) - p.x, ((i / W) | 0) - p.y);
+      if (d < bd && distOK(i % W, (i / W) | 0, 4)) { bd = d; best = i; }
+    }
+  }
+  if (best < 0) best = p.y * W + p.x;
+  const f = addTown(best % W, (best / W) | 0, 'factory', 60);
+  f.pocket = p;
+  const onRapids = M.fast[best] ? 'on the rapids' : 'on the river';
+  logMsg(`Water-powered works ${onRapids} at ${f.name}, working the ${p.kind} from ${p.x},${p.y}`);
+}
+
+// ---------------------------------------------------------------- phase 2: power grid
+function stepP2(dt) {
+  const P = S.p2;
+  solveGrid();
+
+  // power plant construction (one at a time)
+  if (P.cur) {
+    P.cur.prog += dt / P.cur.buildT;
+    if (P.cur.prog >= 1) {
+      const pl = P.cur;
+      pl.built = true; P.cur = null; P.buildsDone++;
+      logMsg(`${pl.name} online: +${pl.mw} MW`);
+      connectPlant(pl);
+    }
+  } else {
+    P.planT -= dt;
+    if (P.planT <= 0) { P.planT = 2; planPlant(); }
+  }
+
+  // transmission network: connect unpowered towns to powered nodes
+  P.lineT -= dt;
+  if (P.lineT <= 0) {
+    P.lineT = connectNextTown() ? 1.2 : 2;
+  }
+
+  solveGrid();
+  growPowered(dt);
+}
+
+function planPlant() {
+  if (S.plants.length >= 28) return;
+  const demand = S.towns.reduce((s, t) => s + t.demand, 0);
+  const supply = S.plants.reduce((s, p) => s + (p.built ? p.mw : 0), 0);
+  if (S.plants.length > 0 && demand < supply * 0.8) return;   // power is not yet short
+
+  const coalSite = () => {
+    const disc = S.pockets.filter(p => p.disc && p.kind === 'coal');
+    if (!disc.length) return null;
+    const cnt = p => S.plants.filter(q => q.pocket === p).length;
+    disc.sort((a, b) => cnt(a) - cnt(b));
+    const pk = disc[0];
+    for (let k = 0; k < 60; k++) {
+      const x = Math.round(pk.x + (S.rnd() * 2 - 1) * 4), y = Math.round(pk.y + (S.rnd() * 2 - 1) * 4);
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      const i = y * W + x;
+      if (!M.land[i] || M.river[i]) continue;
+      if (S.plants.some(q => Math.hypot(q.x - x, q.y - y) < 3)) continue;
+      return { x, y, i, pocket: pk };
+    }
+    return null;
+  };
+  const hydroSite = () => {
+    for (const i of M.hydro) {
+      const x = i % W, y = (i / W) | 0;
+      if (S.plants.some(q => Math.hypot(q.x - x, q.y - y) < 7)) continue;
+      return { x, y, i };
+    }
+    return null;
+  };
+  // alternate coal and hydro; fall back to whichever has a site left
+  const order = S.plants.length % 2 === 1 ? [[hydroSite, 'hydro'], [coalSite, 'coal']] : [[coalSite, 'coal'], [hydroSite, 'hydro']];
+  for (const [fn, kind] of order) {
+    const s = fn();
+    if (!s) continue;
+    const pl = {
+      x: s.x, y: s.y, i: s.i, kind, built: false, prog: 0,
+      mw: kind === 'coal' ? 150 : Math.round(Math.min(180, 30 + 0.35 * M.acc[s.i])),
+      buildT: kind === 'coal' ? 10 : 14, pocket: s.pocket || null, comp: null,
+    };
+    pl.name = (kind === 'coal' ? 'Coal plant ' : 'Dam ') + (S.plants.length + 1);
+    S.plants.push(pl);
+    S.p2.cur = pl;
+    logMsg(kind === 'coal'
+      ? `Groundbreaking: coal plant at the ${pl.pocket.x},${pl.pocket.y} pocket (${pl.mw} MW)`
+      : `Groundbreaking: hydro dam at a rapids choke point (${pl.mw} MW)`);
+    return;
+  }
+}
+
+function connectPlant(pl) {
+  let best = null, bd = 1e9;
+  for (const n of [...S.towns, ...S.plants]) {
+    if (n === pl || (n.mw !== undefined && !n.built)) continue;
+    const d = Math.hypot(n.x - pl.x, n.y - pl.y);
+    if (d < bd) { bd = d; best = n; }
+  }
+  if (best) S.edges.push({ a: pl, b: best, p: 0 });
+}
+
+function connectNextTown() {
+  const pending = new Set();
+  for (const e of S.edges) if (e.p < 1) { pending.add(e.a); pending.add(e.b); }
+  const unp = S.towns.filter(t => t.comp && t.comp.supply <= 0 && !pending.has(t));
+  const pw = [...S.towns, ...S.plants].filter(n => n.comp && n.comp.supply > 0);
+  if (!unp.length || !pw.length) return false;
+  let best = null, bd = 1e9;
+  for (const a of unp) for (const b of pw) {
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (d < bd) { bd = d; best = [a, b]; }
+  }
+  S.edges.push({ a: best[0], b: best[1], p: 0 });
+  if (!S.p2.firstLinked) { S.p2.firstLinked = true; logMsg('First transmission line energised: towns are being connected to the grid'); }
+  return true;
+}
+
+// connected components over built edges; supply is built plant output, demand is town load
+function solveGrid() {
+  const nodes = [...S.towns, ...S.plants];
+  for (const t of S.towns) t.demand = t.pop * 0.02 + (t.kind === 'factory' ? t.pop * 0.03 : 0);
+  nodes.forEach((n, k) => { n.nid = k; });
+  const adj = nodes.map(() => []);
+  for (const e of S.edges) {
+    if (e.p < 1) continue;
+    adj[e.a.nid].push(e.b.nid);
+    adj[e.b.nid].push(e.a.nid);
+  }
+  const seen = new Uint8Array(nodes.length);
+  const comps = [];
+  for (let s = 0; s < nodes.length; s++) {
+    if (seen[s]) continue;
+    const q = [s]; seen[s] = 1;
+    const members = [];
+    for (let h = 0; h < q.length; h++) {
+      const u = q[h];
+      members.push(nodes[u]);
+      for (const v of adj[u]) if (!seen[v]) { seen[v] = 1; q.push(v); }
+    }
+    let supply = 0, demand = 0;
+    for (const n of members) {
+      if (n.mw !== undefined) { if (n.built) supply += n.mw; }
+      else demand += n.demand;
+    }
+    const c = { members, supply, demand, spare: supply - demand };
+    comps.push(c);
+    for (const n of members) n.comp = c;
+  }
+  S.comps = comps;
+}
+
+// cities grow only into spare power; unpowered towns barely grow
+function growPowered(dt) {
+  for (const c of S.comps) {
+    const tw = c.members.filter(n => n.pop !== undefined);
+    if (!tw.length) continue;
+    if (c.supply <= 0) { for (const t of tw) t.pop += dt * 0.002 * t.pop; continue; }
+    let budget = c.spare / 0.02;                 // people the spare MW can serve
+    if (budget <= 0) continue;
+    tw.sort((a, b) => b.pop - a.pop);
+    for (const t of tw) {
+      const g2 = Math.min(dt * 0.06 * t.pop, budget);
+      t.pop += g2; budget -= g2;
+      if (budget <= 0) break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- animation (both phases)
+function stepAnim(dt) {
+  for (const s of S.ships) {
+    if (s.done) continue;
+    s.p = Math.min(1, s.p + dt / 10);
+    if (s.p >= 1) {
+      s.done = true;
+      const near = S.towns.filter(t => t !== s.wh && (t.kind === 'river' || t.kind === 'village') && Math.hypot(t.x - s.wh.x, t.y - s.wh.y) < 24);
+      for (let k = 0; k < 2; k++) {
+        const to = near.length ? near[k % near.length] : { x: s.wh.x + (S.rnd() - 0.5) * 12, y: s.wh.y + (S.rnd() - 0.5) * 12 };
+        S.wagons.push({ from: s.wh, to, p: -k * 0.3 });
+      }
+    }
+  }
+  for (const w of S.wagons) w.p = Math.min(1, w.p + dt / 7);
+  S.wagons = S.wagons.filter(w => w.p < 1);
+  for (const tm of S.timber) tm.p = Math.min(1, tm.p + dt / 8);
+  for (const e of S.edges) e.p = Math.min(1, e.p + dt / 1.5);
+  S.ships = S.ships.filter(s => !s.done || s.p < 1.0001);
+  S.ships = S.ships.filter(s => !s.done);
+}
+
+function polyPoint(pts, f) {
+  let total = 0;
+  const L = [];
+  for (let k = 1; k < pts.length; k++) {
+    const d = Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    L.push(d); total += d;
+  }
+  if (total === 0) return pts[0];
+  let target = Math.min(1, Math.max(0, f)) * total;
+  for (let k = 0; k < L.length; k++) {
+    if (target <= L[k] || k === L.length - 1) {
+      const t = L[k] ? target / L[k] : 0;
+      return { x: pts[k].x + (pts[k + 1].x - pts[k].x) * t, y: pts[k].y + (pts[k + 1].y - pts[k].y) * t };
+    }
+    target -= L[k];
+  }
+  return pts[pts.length - 1];
+}
+
+// ---------------------------------------------------------------- step and phases
+function step(dt) {
+  if (S.done) return;
+  S.t += dt;
+  stepAnim(dt);
+  if (S.phase === 1) {
+    stepP1(dt);
+    if (S.t >= P1_LEN) {
+      S.phase = 2; S.t = 0;
+      logMsg(`Pre-population ends at year ${S.year}. Power planning begins: plants at coal pockets, dams at choke points, then the grid.`);
+      if (params.has('hold')) paused = true;
+    }
+  } else {
+    stepP2(dt);
+    if (S.t >= P2_LEN) {
+      S.done = true;
+      const powered = S.towns.filter(t => t.comp && t.comp.supply > 0).length;
+      const pop = S.towns.reduce((s, t) => s + t.pop, 0);
+      const supply = S.plants.reduce((s, p) => s + (p.built ? p.mw : 0), 0);
+      logMsg(`Done. ${S.plants.filter(p => p.built).length} plants, ${supply} MW, ${powered}/${S.towns.length} towns powered, population ${Math.round(pop)}.`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+const KIND_COL = { village: '#ffe08a', port: '#ff9f43', shipyard: '#ff6b6b', lumber: '#3fbf5f', river: '#9be7ff', warehouse: '#c77dff', factory: '#ff4d6d' };
+function townCol(t) {
+  if (t.kind === 'port' && t.shipyard) return KIND_COL.shipyard;
+  return KIND_COL[t.kind] || '#fff';
+}
+function draw() {
+  g.drawImage(base, 0, 0);
+  const cx = i => i * CELL + CELL / 2;
+
+  // pockets
+  for (const p of S.pockets) {
+    const x = cx(p.x), y = cx(p.y);
+    if (p.disc) {
+      g.fillStyle = p.kind === 'coal' ? '#111' : '#d2691e';
+      g.beginPath(); g.arc(x, y, 7, 0, TAU); g.fill();
+      g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke();
+    } else {
+      g.fillStyle = p.kind === 'coal' ? 'rgba(0,0,0,.35)' : 'rgba(210,105,30,.35)';
+      g.beginPath(); g.arc(x, y, 4, 0, TAU); g.fill();
+    }
+  }
+
+  // timber routes (dashed, brown)
+  g.setLineDash([4, 3]); g.strokeStyle = '#a0703a'; g.lineWidth = 1.4;
+  for (const tm of S.timber) {
+    const ax = cx(tm.from.x), ay = cx(tm.from.y), bx = cx(tm.to.x), by = cx(tm.to.y);
+    g.beginPath(); g.moveTo(ax, ay); g.lineTo(ax + (bx - ax) * tm.p, ay + (by - ay) * tm.p); g.stroke();
+  }
+  g.setLineDash([]);
+
+  // ship routes and ships
+  for (const s of S.ships) {
+    g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 1;
+    g.beginPath();
+    s.path.forEach((pt, k) => k ? g.lineTo(cx(pt.x), cx(pt.y)) : g.moveTo(cx(pt.x), cx(pt.y)));
+    g.stroke();
+    const q = polyPoint(s.path, s.p);
+    g.fillStyle = '#fff';
+    g.beginPath(); g.arc(cx(q.x), cx(q.y), 3, 0, TAU); g.fill();
+  }
+  // wagons leaving warehouses
+  g.fillStyle = '#e0c080';
+  for (const w of S.wagons) {
+    if (w.p < 0) continue;
+    const x = cx(w.from.x) + (cx(w.to.x) - cx(w.from.x)) * w.p;
+    const y = cx(w.from.y) + (cx(w.to.y) - cx(w.from.y)) * w.p;
+    g.fillRect(x - 2, y - 2, 4, 4);
+  }
+
+  // transmission lines (yellow)
+  g.strokeStyle = '#ffd23f'; g.lineWidth = 1.6;
+  for (const e of S.edges) {
+    const ax = cx(e.a.x), ay = cx(e.a.y), bx = cx(e.b.x), by = cx(e.b.y);
+    g.beginPath(); g.moveTo(ax, ay); g.lineTo(ax + (bx - ax) * e.p, ay + (by - ay) * e.p); g.stroke();
+  }
+
+  // factory-to-pocket links
+  g.setLineDash([2, 3]); g.strokeStyle = 'rgba(255,200,120,.45)'; g.lineWidth = 1;
+  for (const t of S.towns) if (t.pocket) { g.beginPath(); g.moveTo(cx(t.x), cx(t.y)); g.lineTo(cx(t.pocket.x), cx(t.pocket.y)); g.stroke(); }
+  g.setLineDash([]);
+
+  // towns
+  for (const t of S.towns) {
+    const x = cx(t.x), y = cx(t.y);
+    const r = Math.min(10, 2 + Math.sqrt(t.pop) * 0.45);
+    if (S.phase === 2 && t.comp) {
+      if (t.comp.supply <= 0) { g.strokeStyle = '#666'; g.lineWidth = 1.5; }
+      else if (t.comp.spare <= 0) { g.strokeStyle = '#ff8c00'; g.lineWidth = 2; }
+      else { g.strokeStyle = '#fff'; g.lineWidth = 1.2; }
+      g.beginPath(); g.arc(x, y, r + 2.5, 0, TAU); g.stroke();
+    }
+    g.fillStyle = townCol(t);
+    if (t.kind === 'factory') g.fillRect(x - r, y - r, 2 * r, 2 * r);
+    else { g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); }
+  }
+
+  // power plants and dams
+  for (const p of S.plants) {
+    const x = cx(p.x), y = cx(p.y);
+    if (p.kind === 'coal') {
+      g.fillStyle = p.built ? '#ffd23f' : 'rgba(255,210,63,.3)';
+      g.fillRect(x - 5, y - 5, 10, 10);
+      g.strokeStyle = '#000'; g.strokeRect(x - 5, y - 5, 10, 10);
+    } else {
+      g.fillStyle = p.built ? '#38e1ff' : 'rgba(56,225,255,.3)';
+      g.beginPath(); g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y); g.closePath(); g.fill();
+      g.fillStyle = '#fff'; g.fillRect(x - 6, y - 1, 12, 2);   // the dam wall across the river
+    }
+    if (!p.built) {
+      g.strokeStyle = '#fff'; g.lineWidth = 2;
+      g.beginPath(); g.arc(x, y, 10, -Math.PI / 2, -Math.PI / 2 + TAU * p.prog); g.stroke();
+    }
+  }
+
+  // HUD
+  g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(6, 6, 330, 38);
+  g.fillStyle = '#fff'; g.font = '13px system-ui, sans-serif';
+  const label = S.phase === 1 ? `Phase 1 · pre-population · year ${S.year}` : `Phase 2 · power grid · +${Math.floor(S.t)} s`;
+  g.fillText(label, 14, 22);
+  g.fillStyle = '#9fb0c0'; g.font = '11px system-ui, sans-serif';
+  g.fillText(`seed ${S.seed}   ${M ? 'map ' + W + '×' + H : ''}`, 14, 38);
+}
+
+// ---------------------------------------------------------------- UI
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+let frames = 0;
+function updateUI() {
+  const p1 = S.phase === 1;
+  $('phase').textContent = p1 ? 'Phase 1 · Pre-population' : (S.done ? 'Done · grid built' : 'Phase 2 · Power grid');
+  $('barfill').style.width = Math.min(100, (S.t / (p1 ? P1_LEN : P2_LEN)) * 100) + '%';
+  $('clock').innerHTML = (p1 ? `Year <b>${S.year}</b> · ` : '') +
+    `t ${fmt(S.t)} / ${fmt(p1 ? P1_LEN : P2_LEN)} · ${paused ? 'paused' : speed + '×'}`;
+
+  const pop = S.towns.reduce((s, t) => s + t.pop, 0);
+  const cnt = k => S.towns.filter(t => t.kind === k).length;
+  const coastal = S.towns.filter(t => t.coastal).length;
+  const shipyards = S.towns.filter(t => t.shipyard).length;
+  let html = `Population <b>${Math.round(pop).toLocaleString()}</b> in <b>${S.towns.length}</b> towns<br>` +
+    `Coastal <b>${coastal}</b> · shipyards <b>${shipyards}</b> · river <b>${cnt('river')}</b><br>` +
+    `Warehouses <b>${cnt('warehouse')}</b> · factories on rapids <b>${cnt('factory')}</b> · forest camps <b>${cnt('lumber')}</b><br>` +
+    `Pockets found <b>${S.pockets.filter(p => p.disc).length}/${S.pockets.length}</b> · era: <b>${S.era}</b>`;
+  if (!p1) {
+    const supply = S.plants.reduce((s, p) => s + (p.built ? p.mw : 0), 0);
+    const demand = S.towns.reduce((s, t) => s + t.demand, 0);
+    const powered = S.towns.filter(t => t.comp && t.comp.supply > 0).length;
+    const stalled = S.towns.filter(t => t.comp && t.comp.supply > 0 && t.comp.spare <= 0).length;
+    html += `<br><br>Plants <b>${S.plants.filter(p => p.built).length}</b>/${S.plants.length} built · supply <b>${Math.round(supply)}</b> MW · demand <b>${Math.round(demand)}</b> MW<br>` +
+      `Towns powered <b>${powered}</b> · at power limit <b>${stalled}</b> · dark <b>${S.towns.length - powered}</b><br>` +
+      `Grid links <b>${S.edges.filter(e => e.p >= 1).length}</b>`;
+  }
+  $('stats').innerHTML = html;
+
+  const logHTML = S.log.slice(-60).reverse().map(l =>
+    `<div>[P${l.phase} ${fmt(l.t)}] ${l.text}</div>`).join('');
+  $('log').innerHTML = logHTML;
+
+  $('status').textContent = `status: phase ${S.phase}, t=${S.t.toFixed(2)}, towns ${S.towns.length}, plants ${S.plants.length}, errors ${errors}${lastError ? ' (' + lastError + ')' : ''}, done ${S.done}`;
+  document.body.dataset.done = S.done ? '1' : '0';
+  document.body.dataset.errors = String(errors);
+}
+
+function regenerate(seed) {
+  S = null;
+  paused = false;
+  $('seed').value = seed;
+  const url = new URL(location.href);
+  url.searchParams.set('seed', seed);
+  history.replaceState(null, '', url);
+  newSim(seed);
+  $('pause').textContent = 'Pause';
+}
+function parseSeed(v) {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : Math.floor(1 + Math.random() * 999998);
+}
+
+// legend
+$('legend').innerHTML = [
+  ['#ffe08a', 'fishing village'], ['#ff9f43', 'trading port'], ['#ff6b6b', 'shipyard'],
+  ['#3fbf5f', 'forest camp'], ['#9be7ff', 'river town'], ['#c77dff', 'river-mouth warehouse'],
+  ['#ff4d6d', 'rapids factory'], ['#ffd23f', 'coal plant'], ['#38e1ff', 'hydro dam'],
+  ['#111', 'coal pocket'], ['#d2691e', 'ore pocket'], ['#ffd23f', 'transmission line'],
+].map(([c, l]) => `<div><span style="background:${c}"></span>${l}</div>`).join('');
+
+// controls
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? 'Resume' : 'Pause'; };
+document.querySelectorAll('.sp').forEach(b => b.onclick = () => {
+  speed = Number(b.dataset.sp);
+  document.querySelectorAll('.sp').forEach(x => x.classList.toggle('on', x === b));
+});
+document.querySelectorAll('.sp').forEach(b => b.classList.toggle('on', Number(b.dataset.sp) === speed));
+$('regen').onclick = () => regenerate(parseSeed($('seed').value));
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); $('pause').click(); }
+  if (e.key === 'n' || e.key === 'N') regenerate(Math.floor(1 + Math.random() * 999998));
+});
+
+// main loop
+let last = performance.now(), accum = 0;
+function frame() {
+  const now = performance.now();               // same clock for timing and UI throttling
+  const dtReal = Math.min(0.25, Math.max(0, (now - last) / 1000));
+  last = now;
+  try {
+    if (!paused && S && !S.done) {
+      accum += dtReal * speed;
+      let n = 0;
+      while (accum >= SIM_DT && n < 4000) { step(SIM_DT); accum -= SIM_DT; n++; }
+    }
+    if (S) draw();
+    frames++;
+    if (S && frames % 15 === 1) updateUI();    // about four times a second at 60 fps
+  } catch (err) {
+    errors++;
+    console.error(err);
+  }
+  requestAnimationFrame(frame);
+}
+
+const startSeed = parseSeed(params.get('seed'));
+regenerate(startSeed);
+// test hook: ?ff=<sim seconds> fast-forwards the run at load time
+{
+  const ff = Number(params.get('ff')) || 0;   // total simulated seconds across both phases
+  const elapsed = () => (S.phase === 1 ? S.t : P1_LEN + S.t);
+  let n = 0;
+  while (elapsed() < ff && !S.done && !paused && n < 20000) { step(SIM_DT); n++; }
+}
+requestAnimationFrame(frame);
+window.__gridNation = { get state() { return S; }, get map() { return M; } };
+})();
+</script>
+</body>
+</html>
