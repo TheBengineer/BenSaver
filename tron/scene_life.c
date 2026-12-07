@@ -18,16 +18,20 @@
 #define TICK_SECS   0.05f          /* 20 ticks per second */
 #define MAX_TICKS   10             /* per frame, so a slow frame cannot stall the scene */
 #define DIFFUSE     0.15f
-#define DECAY       0.002f         /* fraction of the ground lost per tick */
+#define DECAY       0.002f         /* fraction of the green and blue ground lost per tick */
+#define DECAY_RED   0.001f         /* red fades more slowly (was 0.002) */
 #define UPKEEP      0.2f           /* energy an organism loses per tick */
 #define CHILD_ENERGY 4.0f          /* energy a newborn starts with; the parent pays the same */
 #define SOURCE_EDGE 3.0f           /* green on the top row, blue on the bottom row, per tick */
-#define VENT_RED    30.0f          /* red added per tick at each vent (was 6: vents are strong sources now) */
-#define NVENTS      40             /* red vents: stepping stones across the void (was 24) */
+#define VENT_RED    15.0f          /* red added per tick at a vent at full strength (vents pulse, see VENT_PERIOD) */
+#define NVENTS      64             /* red vents: stepping stones across the void (was 16) */
+#define VENT_PERIOD 60.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase */
 #define SEED_EVERY  20             /* ticks between random newcomers */
 #define SEED_FRACTION 0.05f        /* newcomers only while the grid is this empty */
 #define DISPERSE_R  3              /* a child lands on an empty cell within this many cells of its parent */
 #define DISPERSE_TRIES 12          /* random tries for an empty landing cell */
+#define MUT_RATE    0.01f         /* chance per channel per division (was 0.03) */
+#define MUT_SCALE   2.0f          /* size of each change, times this (mutations are fewer but bigger) */
 #define MATE_R      3              /* a mate must be within this many cells */
 #define MATE_TOL    0.3f           /* genomes must differ by less than this (0 identical, 1 far apart) */
 #define DEATH_CHANCE 0.005f        /* per organism per tick: a random death, so space frees up */
@@ -36,8 +40,9 @@
 #define PANEL_FRAC  0.22f
 #define SEL_SECOND  0.4f           /* the second colour is consumed only if its selector is at least this */
 #define INTAKE      0.2f           /* fraction of the ground's colour drawn into the bag each tick, for eaten colours */
-#define TM_MAX      12             /* species in the treemap; the rest of the organisms is one more tile */
-#define WARMUP_TICKS 300
+#define LIKE_TOL    0.1f           /* genomes this close (mean normalised difference) are like each other */
+#define TM_GROUPS   12             /* like-recipe groups in the treemap; the rest of the organisms is one more tile */
+#define TM_SUB      6              /* populations shown inside each group; the rest of the group is one more tile */
 #define START_FRACTION 0.01f      /* sparse random start, placed after the terrain warm-up */
 #define TERRAIN_MAX 120.0f         /* the starting terrain: noise scaled to 0..this per channel */
 #define TERRAIN_CELLS 5.0f         /* noise features across the grid width */
@@ -65,6 +70,7 @@ typedef struct {
     unsigned int pop;          /* population id: a mutation starts a new one; a plain copy keeps the parent's */
 } Org;
 
+typedef struct { float x, y, w, h; } Rect;
 typedef struct { unsigned int key; int count; Genome rep; } Species;
 
 static float g_ground[NCELLS][3], g_scratch[NCELLS][3];
@@ -75,11 +81,18 @@ static float g_tick_acc;
 static float g_species_timer;
 static int g_order[NCELLS];
 static int g_vents[NVENTS];
+static float g_vent_phase[NVENTS];   /* each vent's phase in its pulse, radians */
 static Color g_pix[NCELLS];
 static Texture2D g_tex;
 static int g_tex_loaded;
 static Species g_species[MAX_SPECIES];
 static int g_nspecies;
+
+/* cached treemap items (see build_treemap) */
+typedef struct { Rect r; Color col; int kind; } TMItem;
+#define TM_ITEMS 256
+static TMItem g_tm[TM_ITEMS];
+static int g_tm_n;
 static unsigned int g_next_pop = 1;   /* next population id to hand out */
 
 
@@ -162,14 +175,14 @@ static Genome random_genome(void) {
 static int mutate(Genome *g) {
     Genome old = *g;
     for (int c = 0; c < 3; c++)
-        if (frand(0, 1) < 0.03f) g->sel[c] = clampf(g->sel[c] + frand(-0.1f, 0.1f), 0.0f, 1.0f);
+        if (frand(0, 1) < MUT_RATE) g->sel[c] = clampf(g->sel[c] + frand(-0.1f, 0.1f) * MUT_SCALE, 0.0f, 1.0f);
     for (int k = 0; k < 2; k++)
-        if (frand(0, 1) < 0.03f) g->amt[k] = clampf(g->amt[k] + frand(-0.25f, 0.25f), AMT_MIN, AMT_MAX);
-    if (frand(0, 1) < 0.03f) g->eff = clampf(g->eff + frand(-0.03f, 0.03f), EFF_MIN, EFF_MAX);
-    if (frand(0, 1) < 0.03f) g->pass = clampf(g->pass + frand(-0.1f, 0.1f), PASS_MIN, PASS_MAX);
+        if (frand(0, 1) < MUT_RATE) g->amt[k] = clampf(g->amt[k] + frand(-0.25f, 0.25f) * MUT_SCALE, AMT_MIN, AMT_MAX);
+    if (frand(0, 1) < MUT_RATE) g->eff = clampf(g->eff + frand(-0.03f, 0.03f) * MUT_SCALE, EFF_MIN, EFF_MAX);
+    if (frand(0, 1) < MUT_RATE) g->pass = clampf(g->pass + frand(-0.1f, 0.1f) * MUT_SCALE, PASS_MIN, PASS_MAX);
     derive(g);
     if (!genome_viable(g)) *g = old;
-    if (frand(0, 1) < 0.03f) g->divide_at = clampf(g->divide_at + frand(-1.0f, 1.0f), 10.0f, 40.0f);
+    if (frand(0, 1) < MUT_RATE) g->divide_at = clampf(g->divide_at + frand(-1.0f, 1.0f) * MUT_SCALE, 10.0f, 40.0f);
     return memcmp(&old, g, sizeof old) != 0;
 }
 
@@ -240,6 +253,20 @@ static Genome cross(const Genome *a, const Genome *b) {
     return c;
 }
 
+/* A copy of the ancestor with each channel jittered by 1% of its range, kept viable. */
+static Genome start_jitter(const Genome *anc) {
+    for (int tries = 0; tries < 50; tries++) {
+        Genome g = *anc;
+        for (int c = 0; c < 3; c++) g.sel[c] = clampf(g.sel[c] + frand(-0.01f, 0.01f), 0.0f, 1.0f);
+        for (int k = 0; k < 2; k++) g.amt[k] = clampf(g.amt[k] + frand(-0.0225f, 0.0225f), AMT_MIN, AMT_MAX);
+        g.eff = clampf(g.eff + frand(-0.004f, 0.004f), EFF_MIN, EFF_MAX);
+        g.pass = clampf(g.pass + frand(-0.016f, 0.016f), PASS_MIN, PASS_MAX);
+        derive(&g);
+        if (genome_viable(&g)) return g;
+    }
+    return *anc;
+}
+
 static void world_tick(void) {
     g_tick++;
 
@@ -248,7 +275,13 @@ static void world_tick(void) {
         g_ground[x][1] += SOURCE_EDGE;
         g_ground[(GH - 1) * GW + x][2] += SOURCE_EDGE;
     }
-    for (int v = 0; v < NVENTS; v++) g_ground[g_vents[v]][0] += VENT_RED;
+    /* vents: each pulses on and off slowly, on a sine of its own phase */
+    float t_sec = g_tick * TICK_SECS;
+    for (int v = 0; v < NVENTS; v++) {
+        float on = 0.5f * (1.0f + sinf(2.0f * 3.14159265f * t_sec / VENT_PERIOD + g_vent_phase[v]));
+        g_ground[g_vents[v]][0] += VENT_RED * on;
+    }
+
 
     /* random order, so no organism always acts first */
     for (int i = NCELLS - 1; i > 0; i--) {
@@ -324,14 +357,16 @@ static void world_tick(void) {
                 seen++;
                 if (rand() % seen == 0) mate = m;      /* reservoir sample: pick one at random */
             }
-        /* with a similar mate nearby, the child is a crossover and each parent pays half;
-           alone, the organism copies itself and pays the full cost */
+        /* alone, the organism copies itself and pays the full cost. With similar organisms nearby,
+           the child is a crossover of two and the cost is shared: each of the two pays
+           CHILD_ENERGY / (1 + n), where n is the number of similar ready neighbours. One mate
+           halves the cost; more than one is a bigger bonus. */
         Org *p = mate >= 0 ? &g_org[mate] : NULL;
         Genome child = p ? cross(&o->g, &p->g) : o->g;
         if (!genome_viable(&child)) continue;
         unsigned int pop = o->pop;
         if (mutate(&child)) pop = g_next_pop++;     /* a mutation starts a new population */
-        float cost = p ? 0.5f * CHILD_ENERGY : CHILD_ENERGY;
+        float cost = CHILD_ENERGY / (1.0f + (float)seen);
         for (int t = 0; t < DISPERSE_TRIES; t++) {
             int nx = x + (int)(rand() % (2 * DISPERSE_R + 1)) - DISPERSE_R;
             int ny = y + (int)(rand() % (2 * DISPERSE_R + 1)) - DISPERSE_R;
@@ -355,10 +390,20 @@ static void world_tick(void) {
             float sum = 0;
             for (int d = 0; d < 4; d++) sum += g_ground[nb4[d]][ch];
             float v = here + DIFFUSE * (sum - 4.0f * here);
-            g_scratch[c][ch] = clampf(v * (1.0f - DECAY), 0.0f, 255.0f);
+            g_scratch[c][ch] = clampf(v * (1.0f - (ch == 0 ? DECAY_RED : DECAY)), 0.0f, 255.0f);
         }
     }
     memcpy(g_ground, g_scratch, sizeof g_ground);
+
+    /* an empty world gets three random organisms, so it never stays dead */
+    if (g_norg == 0) {
+        for (int n = 0; n < 3; n++) {
+            for (int tries = 0; tries < 50; tries++) {
+                int c = rand() % NCELLS;
+                if (!g_org[c].alive) { Genome g = random_genome(); place(c, &g, g_next_pop++); break; }
+            }
+        }
+    }
 
     /* newcomers, so a dying world can recover; only while it is mostly empty */
     if (g_tick % SEED_EVERY == 0 && g_norg < SEED_FRACTION * NCELLS) {
@@ -367,6 +412,53 @@ static void world_tick(void) {
             if (!g_org[c].alive) { Genome g = random_genome(); place(c, &g, g_next_pop++); break; }
         }
     }
+}
+
+/* Treemap layout: the rectangle (x, y, w, h) is split between the items in proportion to their
+   counts, by splitting the list in two where each half is closest to half the total, along the
+   longer side. out[i] receives item i's rectangle. */
+static void tm_rec(const int *cnt, Rect *out, int n, float x, float y, float w, float h) {
+    if (n <= 0) return;
+    if (n == 1) { out[0] = (Rect){ x, y, w, h }; return; }
+    float total = 0;
+    for (int i = 0; i < n; i++) total += cnt[i];
+    int k = 1;
+    float acc = cnt[0], best = 1e30f;
+    for (int i = 1; i < n; i++) {
+        float d = fabsf(acc - total / 2);
+        if (d < best) { best = d; k = i; }
+        acc += cnt[i];
+    }
+    float frac = 0;
+    for (int i = 0; i < k; i++) frac += cnt[i];
+    frac /= total;
+    if (w >= h) {
+        tm_rec(cnt, out, k, x, y, w * frac, h);
+        tm_rec(cnt + k, out + k, n - k, x + w * frac, y, w * (1 - frac), h);
+    } else {
+        tm_rec(cnt, out, k, x, y, w, h * frac);
+        tm_rec(cnt + k, out + k, n - k, x, y + h * frac, w, h * (1 - frac));
+    }
+}
+
+/* A lighter shade of a colour for the i-th population inside a group. */
+static Color shade(Color c, int i) {
+    float t = fminf(0.5f, 0.12f * i);
+    return (Color){ (unsigned char)(c.r + (255 - c.r) * t), (unsigned char)(c.g + (255 - c.g) * t),
+                    (unsigned char)(c.b + (255 - c.b) * t), c.a };
+}
+
+/* Like populations share a rounded recipe: amounts within half a unit of each other group together. */
+static unsigned int rq(float v) { int r = (int)floorf(v + 0.5f); return (unsigned int)(r < 0 ? 0 : (r > 7 ? 7 : r)); }
+static unsigned int rkey(const Genome *g) {
+    unsigned int n = ((rq(g->need[0]) * 8u + rq(g->need[1])) * 8u + rq(g->need[2]));
+    unsigned int w = ((rq(g->waste[0]) * 8u + rq(g->waste[1])) * 8u + rq(g->waste[2]));
+    return n * 512u + w;
+}
+
+/* Like: the same rounded recipe, or genomes within LIKE_TOL of each other. */
+static int like(const Genome *a, const Genome *b) {
+    return rkey(a) == rkey(b) || genome_dist(a, b) <= LIKE_TOL;
 }
 
 static void update_species(void) {
@@ -393,6 +485,69 @@ static void update_species(void) {
             }
 }
 
+/* Build the treemap layout once a second, in a unit square. Each item is a fill (kind 0), a
+   thin outline (kind 2) or a group frame (kind 1). life_draw scales them into the panel. */
+static void tm_add(Rect r, Color c, int kind) {
+    if (g_tm_n >= TM_ITEMS) return;
+    g_tm[g_tm_n++] = (TMItem){ r, c, kind };
+}
+
+static void build_treemap(void) {
+    g_tm_n = 0;
+    /* treemap: populations that are like each other form a group, drawn as a box, and inside it
+       each population is a smaller treemap. Like means the same rounded recipe, or genomes within
+       LIKE_TOL of a group's first population. Groups and populations are sorted by count. */
+    const float side = 1.0f, px = 0.0f, cy0 = 0.0f, inset = 0.01f;
+    static int sgrp[MAX_SPECIES];          /* group index of each species */
+    static int gfirst[MAX_SPECIES], gtot[MAX_SPECIES], gord[MAX_SPECIES];
+    int ng = 0, used = 0;
+    for (int s2 = 0; s2 < g_nspecies; s2++) {
+        int f = -1;
+        for (int q2 = 0; q2 < ng && f < 0; q2++)
+            if (like(&g_species[gfirst[q2]].rep, &g_species[s2].rep)) f = q2;
+        if (f < 0) { f = ng++; gfirst[f] = s2; gtot[f] = 0; }
+        sgrp[s2] = f;
+        gtot[f] += g_species[s2].count;
+        used += g_species[s2].count;
+    }
+    for (int q2 = 0; q2 < ng; q2++) gord[q2] = q2;
+    for (int a = 0; a < ng; a++)                    /* largest group first */
+        for (int b = a + 1; b < ng; b++)
+            if (gtot[gord[b]] > gtot[gord[a]]) { int t = gord[a]; gord[a] = gord[b]; gord[b] = t; }
+    int gshow = ng < TM_GROUPS ? ng : TM_GROUPS;
+    int cnt[TM_GROUPS + 1] = { 0 }, nitems = gshow;
+    int shown_used = 0;
+    for (int i = 0; i < gshow; i++) { cnt[i] = gtot[gord[i]]; shown_used += cnt[i]; }
+    if (g_norg > shown_used) cnt[nitems++] = g_norg - shown_used;   /* everything else */
+    Rect grects[TM_GROUPS + 1];
+    tm_rec(cnt, grects, nitems, px, cy0, side, side);
+    for (int i = 0; i < gshow; i++) {
+        Rect r = grects[i];
+        int g = gord[i];
+        Color base = genome_colour(&g_species[gfirst[g]].rep, 255);
+        /* this group's populations, largest first (the species list is sorted) */
+        int pc[TM_SUB + 1], pn = 0, psum = 0;
+        Color pcol[TM_SUB + 1];
+        for (int s2 = 0; s2 < g_nspecies && pn < TM_SUB; s2++) {
+            if (sgrp[s2] != g) continue;
+            pc[pn] = g_species[s2].count;
+            pcol[pn] = shade(base, pn);
+            psum += pc[pn];
+            pn++;
+        }
+        if (gtot[g] > psum) { pc[pn] = gtot[g] - psum; pcol[pn] = (Color){ 90, 96, 110, 255 }; pn++; }
+        Rect sub[TM_SUB + 1];
+        Rect inner = { r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset };
+        if (inner.w > 0 && inner.h > 0) tm_rec(pc, sub, pn, inner.x, inner.y, inner.w, inner.h);
+        for (int k = 0; k < pn && inner.w > 0 && inner.h > 0; k++) {
+            tm_add(sub[k], pcol[k], 0);
+            tm_add(sub[k], (Color){ 6, 10, 18, 255 }, 2);
+        }
+        tm_add(r, base, 1);
+    }
+    if (nitems > gshow) tm_add(grects[gshow], (Color){ 90, 96, 110, 255 }, 0);
+}
+
 /* ---- scene interface ---- */
 
 static void life_init(unsigned int seed) {
@@ -415,13 +570,19 @@ static void life_init(unsigned int seed) {
     g_tick_acc = 0;
     g_species_timer = 0;
     for (int i = 0; i < NCELLS; i++) g_order[i] = i;
-    for (int v = 0; v < NVENTS; v++) g_vents[v] = rand() % NCELLS;
-    /* warm up the ground alone, so the terrain and sources settle before any organism exists */
-    for (int t = 0; t < WARMUP_TICKS; t++) world_tick();
+    for (int v = 0; v < NVENTS; v++) {
+        g_vents[v] = rand() % NCELLS;
+        g_vent_phase[v] = frand(0.0f, 6.2831853f);
+    }
+    /* the starting organisms are all one population: copies of one ancestor, each channel
+       jittered by 1% of its range, so the start has little variation */
+    Genome anc = random_genome();
+    unsigned int start_pop = g_next_pop++;
     for (int c = 0; c < NCELLS; c++) {
-        if (frand(0, 1) < START_FRACTION) { Genome g = random_genome(); place(c, &g, g_next_pop++); }
+        if (frand(0, 1) < START_FRACTION) { Genome g = start_jitter(&anc); place(c, &g, start_pop); }
     }
     update_species();
+    build_treemap();
     if (!g_tex_loaded) {
         Image img = GenImageColor(GW, GH, BLACK);
         g_tex = LoadTextureFromImage(img);
@@ -441,7 +602,7 @@ static void life_update(float dt) {
     }
     if (g_tick_acc > TICK_SECS) g_tick_acc = TICK_SECS;
     g_species_timer += dt;
-    if (g_species_timer >= 1.0f) { update_species(); g_species_timer = 0; }
+    if (g_species_timer >= 1.0f) { update_species(); build_treemap(); g_species_timer = 0; }
 }
 
 /* An amount as text: a whole number, or one decimal place. */
@@ -542,34 +703,6 @@ static int draw_icon(const Genome *g, float x, float y, float h, float unit, flo
     return 1;
 }
 
-/* Treemap: the rectangle is split between items in proportion to their counts, by splitting
-   the list in two at the point where each half is closest to half the total, along the longer
-   side. Each item gets an area proportional to its count. */
-static void treemap(const int *cnt, const Color *col, int n, float x, float y, float w, float h) {
-    if (n <= 0) return;
-    if (n == 1) {
-        DrawRectangle((int)x, (int)y, (int)ceilf(w), (int)ceilf(h), col[0]);
-        DrawRectangleLines((int)x, (int)y, (int)ceilf(w), (int)ceilf(h), (Color){ 6, 10, 18, 255 });
-        return;
-    }
-    float total = 0;
-    for (int i = 0; i < n; i++) total += cnt[i];
-    int k = 1;
-    float acc = cnt[0], best = 1e30f;
-    for (int i = 1; i < n; i++) {
-        float d = fabsf(acc - total / 2);
-        if (d < best) { best = d; k = i; }
-        acc += cnt[i];
-    }
-    float frac = 0;
-    for (int i = 0; i < k; i++) frac += cnt[i];
-    frac /= total;
-    if (w >= h) treemap(cnt, col, k, x, y, w * frac, h),
-                treemap(cnt + k, col + k, n - k, x + w * frac, y, w * (1 - frac), h);
-    else        treemap(cnt, col, k, x, y, w, h * frac),
-                treemap(cnt + k, col + k, n - k, x, y + h * frac, w, h * (1 - frac));
-}
-
 static void life_draw(float t) {
     (void)t;
     int W = GetScreenWidth(), H = GetScreenHeight();
@@ -608,22 +741,16 @@ static void life_draw(float t) {
     DrawRectangle((int)main_w, 0, W - (int)main_w, H, (Color){ 6, 10, 18, 255 });
     DrawText("populations", (int)px, fs / 2, fs, (Color){ 120, 220, 255, 255 });
 
-    /* treemap of the populations: the largest species (and the rest of the organisms) as
-       rectangles whose areas are proportional to their counts */
+    /* treemap: cached once a second in build_treemap; only the rectangles are drawn here */
     float side = fminf(pr - px, H * 0.3f);
     float cy0 = fs * 2.2f;
-    int cnt[TM_MAX + 1];
-    Color tcol[TM_MAX + 1];
-    int tn = 0, used = 0;
-    for (int s2 = 0; s2 < g_nspecies && tn < TM_MAX; s2++) {
-        if (g_species[s2].count <= 0) continue;
-        cnt[tn] = g_species[s2].count;
-        tcol[tn] = genome_colour(&g_species[s2].rep, 255);
-        used += g_species[s2].count;
-        tn++;
+    for (int i = 0; i < g_tm_n; i++) {
+        const TMItem *it = &g_tm[i];
+        Rectangle R = { px + it->r.x * side, cy0 + it->r.y * side, it->r.w * side, it->r.h * side };
+        if (it->kind == 0) DrawRectangle((int)R.x, (int)R.y, (int)ceilf(R.width), (int)ceilf(R.height), it->col);
+        else if (it->kind == 2) DrawRectangleLines((int)R.x, (int)R.y, (int)ceilf(R.width), (int)ceilf(R.height), it->col);
+        else DrawRectangleLinesEx(R, 2, it->col);
     }
-    if (g_norg > used) { cnt[tn] = g_norg - used; tcol[tn] = (Color){ 90, 96, 110, 255 }; tn++; }
-    treemap(cnt, tcol, tn, px, cy0, side, side);
     DrawRectangleLines((int)px, (int)cy0, (int)side, (int)side, (Color){ 120, 220, 255, 255 });
     DrawText(TextFormat("%d organisms", g_norg), (int)px, (int)(cy0 + side + 2), (int)(fs * 0.7f),
              (Color){ 120, 140, 160, 255 });

@@ -17,10 +17,12 @@ Screen:
   shows where red, green and blue are. Organisms are drawn as a smaller square inside their pixel,
   in a colour that shows what the species eats, brighter when the organism has more energy.
 - **Side panel (22%):** two parts.
-  - **Treemap** at the top, a square split into rectangles whose areas are proportional to
-    population: the 12 largest species, each in its species colour, plus one grey tile for all
-    other organisms. Splitting alternates along the longer side. The count of all organisms is
-    shown under it.
+  - **Treemap** at the top: a square split into rectangles whose areas are proportional to
+    population. Like populations form a group box. Two populations are like if they have the same
+    rounded recipe, or their genomes are within 0.1 (mean normalised channel difference) of the
+    group's first population. Inside each group box, its populations are a smaller treemap in
+    shaded colours. The 12 largest groups are drawn; the rest of the organisms are one grey tile.
+    The count of all organisms is shown under it.
   - **Species rows** for species with at least 5 members, largest first: a swatch, the count, a
     **conversion icon**, and the energy gained per conversion in brackets, e.g. `(+3.2)`. The icon
     reads like "3 blue and 2 red make 4 green": a box of need strips, an arrow, and a box of waste
@@ -39,12 +41,11 @@ vertically where the aspect ratio does not match.
 Each pixel holds R, G, B amounts (0 to 255). Each tick:
 
 - **Sources:** green is added along the top row (3 per tick per pixel), blue along the bottom row
-  (3 per tick per pixel), and red comes from 40 random vents (30 per tick each), stepping stones across the grid. Earlier
-  versions had 8 vents at 20 per tick, then 4 at 6, then 12 at 6; see the tuning notes below. The gradients are the
-  ecosystem's environment.
+  (3 per tick per pixel). Red comes from 64 random vents. Each vent pulses on and off slowly: its
+  strength is a sine over a 60 s period, with its own random phase, between 0 and 15 per tick.
 - **Diffusion:** each channel moves toward the average of its four neighbours at rate 0.15. The grid
   edge reflects (no neighbour there).
-- **Decay:** every channel loses 0.2% per tick.
+- **Decay:** green and blue lose 0.2% per tick; red loses 0.1% per tick (red fades more slowly).
 
 ## Organisms
 
@@ -91,8 +92,9 @@ Each tick, for each organism (random order; organisms born this tick sit it out)
 
 Organisms do not move on their own; they spread by dispersal, so colonies grow outwards.
 
-Mutation at division: each integer gene changes by one step with probability 0.03; each float gene
-changes by a small random amount with probability 0.03, clamped to its range.
+Mutation at division: each channel changes with probability 0.01 (`MUT_RATE`), by a random amount
+scaled up by 2 (`MUT_SCALE`): fewer mutations, but bigger ones. A change that breaks viability is
+undone, and a change to any channel starts a new population.
 
 Density is limited by energy and by random death, not by neighbours. Without a crowding rule the
 population can fill most of the grid within seconds of the start (see the tuning notes).
@@ -108,10 +110,12 @@ not lineage; several populations may share a colour.
 
 ## Seeding
 
-The ground starts as fractal value noise: each of R, G and B is a smooth hills-and-valleys map
-(4 octaves, scaled to 0 to 120). It warms up for 300 ticks with no organisms, so the terrain and
-sources settle. Then 1% of pixels get a random organism. Newcomers appear every 20 ticks, but only
-while fewer than 5% of pixels hold an organism, so evolution is not swamped.
+The scene starts at time zero. The ground is fractal value noise: each of R, G and B is a smooth
+hills-and-valleys map (4 octaves, scaled to 0 to 120), with no warm-up. The starting organisms are
+1% of pixels, all copies of one random ancestor with each channel jittered by 1% of its range, so
+the start has little variation. Newcomers appear every 20 ticks while fewer than 5% of pixels hold
+an organism, as random genomes. If the screen has no organisms at all, three random organisms are
+spawned, so the world never stays dead.
 
 ## Time
 
@@ -159,9 +163,10 @@ while fewer than 5% of pixels hold an organism, so evolution is not swamped.
 - [x] Show the energy value per conversion in the panel (`(+x.x)` after each recipe)
 - [x] Panel stays readable with many species: rows that do not fit become a footer line
 - [x] Movement by reproduction (Conway B3/S23), later replaced by dispersal (see below)
-- [x] Starting ground is fractal value noise (terrain), warmed up before any organism is placed
+- [x] Starting ground is fractal value noise (terrain), with no warm-up: the scene starts at time zero.
 - [x] Bacterial spread: dispersal to empty pixels within 3, random death, no neighbour rules
-- [x] Red vents: 12 (was 4), then 24 at 30 per tick, then 40 (strong, visible sources). Organisms do not yet
+- [x] Red vents: 12 (was 4), then 24 at 30 per tick, then 40, then 16 with a red rain, then the rain
+  was removed and there are 64 pulsing vents. Red decay halved to 0.1% per tick. Organisms do not yet
   colonise them; dispersal reaches only 3 pixels per child.
 - [x] Pure red eaters possible: need cap raised from 4 to 6. Red has energy 1 (green 2, blue 3), and the
   matter rule means waste is at least 0.8 times need. So a red-only recipe gains energy only when it
