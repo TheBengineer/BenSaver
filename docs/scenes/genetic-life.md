@@ -41,7 +41,7 @@ Each pixel holds R, G, B amounts (0 to 255). Each tick:
 
 - **Sources:** green is added along the top row (3 per tick per pixel), blue along the bottom row
   (3 per tick per pixel). Red comes from 32 random vents. Each vent pulses on and off: its
-  strength is a sine over a 20 s period, with its own random phase. It is on for 30% of each period
+  strength is a sine over a 40 s period, with its own random phase. It is on for 30% of each period
   and fully off for the rest, with a peak of 300 per tick while on.
 - **Diffusion:** green and blue move toward the average of their four neighbours at rate 0.15; red
   spreads faster, at 0.24. The grid edge reflects (no neighbour there).

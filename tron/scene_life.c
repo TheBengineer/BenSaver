@@ -26,7 +26,7 @@
 #define SOURCE_EDGE 3.0f           /* green on the top row, blue on the bottom row, per tick */
 #define VENT_RED    300.0f         /* red added per tick at a vent at full strength (was 30: ten times stronger) */
 #define NVENTS      32             /* red vents: stepping stones across the void (was 64) */
-#define VENT_PERIOD 20.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase (was 60) */
+#define VENT_PERIOD 40.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase (was 20, 60) */
 #define VENT_DUTY   0.3f           /* fraction of each pulse a vent is on; the rest it is fully off so its site can collapse */
 #define SEED_EVERY  20             /* ticks between random newcomers */
 #define SEED_FRACTION 0.05f        /* newcomers only while the grid is this empty */
