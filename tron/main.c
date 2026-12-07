@@ -25,7 +25,7 @@ int g_opt_spiders = 0;
 #define FADE_SECS   3.0f   /* fade to black at the end of a run, and back in at the start */
 #define SHOT_AFTER  3.0f   /* --shot waits this long so the scene has something on screen */
 
-static const Scene *const SCENES[] = { &scene_tron, &scene_turing, &scene_life };
+static const Scene *const SCENES[] = { &scene_tron, &scene_turing, &scene_life, &scene_grid };
 #define NSCENES ((int)(sizeof SCENES / sizeof SCENES[0]))
 
 static const Scene *find_scene(const char *name) {

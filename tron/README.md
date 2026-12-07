@@ -11,10 +11,15 @@ in `scene.h`:
 - **life**: genetic life on a pixel grid. Red, green and blue material diffuses over the
   ground; organisms take colours in, convert them to energy, release waste, divide and mutate.
   The side panel lists the populations. Design notes: `docs/scenes/genetic-life.md`.
+- **grid**: a seeded country grows from the coast into a power grid. Phase 1 (2.5 minutes):
+  fishing villages, ports and shipyards on the coast, forest camps inland, population up the
+  rivers, river-mouth warehouses, and an industrial revolution on the rapids where coal or ore is
+  found. Phase 2 (3 minutes): coal plants, hydro dams at river choke points, and transmission lines;
+  cities grow only into spare power. Source: `scene_grid.c`.
 
 Without `--scene`, a random scene is picked at boot. As a screensaver (`screensaver.sh` passes
 `--screensaver`), the scene also changes at random when a run finishes. Each run is fully
-fresh: tron about 10 minutes, turing 4 minutes, life 10 minutes, then fade to black.
+fresh: tron about 10 minutes, turing 4 minutes, life 10 minutes, grid 5.5 minutes, then fade to black.
 
 ## Install
 
@@ -46,7 +51,7 @@ Flags:
 | --- | --- |
 | `--windowed` | open a window instead of fullscreen |
 | `--size WxH` | window size, with `--windowed` (default 1280x720) |
-| `--scene NAME` | run one scene (`tron`, `turing`, `life`); default is random at boot |
+| `--scene NAME` | run one scene (`tron`, `turing`, `life`, `grid`); default is random at boot |
 | `--list` | print the scene names and exit |
 | `--screensaver` | change scene at random when a run finishes (set by the launcher) |
 | `--spiders N` | number of spiders in the tron scene (default 3, max 20) |
@@ -87,7 +92,7 @@ other desktops.
 
 - `main.c`: options, window, scene choice, fades and rotation
 - `scene.h`: the scene interface (name, length, init, update, draw, hud)
-- `scene_tron.c`, `scene_turing.c`, `scene_life.c`: the scenes
+- `scene_tron.c`, `scene_turing.c`, `scene_life.c`, `scene_grid.c`: the scenes
 - `Makefile`: builds `tron_web` against raylib (`RAYLIB=` sets the prefix)
 - `screensaver.sh`: fullscreen launcher used by the idle trigger
 - `idle_saver.py`: idle detection and start/stop
