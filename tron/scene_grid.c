@@ -709,6 +709,7 @@ static float mcost[3][NCELL];       /* crossing cost per route grade: trade road
 static unsigned char cellroad[NCELL];   /* the grade + 1 of the road laid over each cell; 0 if none */
 static float cellload[NCELL];       /* traffic over each cell: the loads of the routes that share it */
 static unsigned char claim[NCELL];  /* bit j set: job j's teams have surveyed this cell */
+static unsigned char planned[NCELL];   /* how many set-out paths cross this cell: a planned road others can merge onto */
 static int PATHPOOL[MAXPOOL]; static int ptop;
 typedef struct { float d; int c; } HN;
 typedef struct {
@@ -750,7 +751,7 @@ static void init_run_state(void) {
     nrt = 0; batt_cap = batt_store = loan = loan_cap = 0; city_town = -1; short_frac = 0;
     fc_power = fc_food = fc_planks = fc_ore = 0; smoke = 0; opinion = 100; rev_freight = 0;
     nbatt = ninter = 0; flat_thr = -1; biz_timer = 0; fr_timer = 0;
-    route_costs(); memset(cellroad, 0, sizeof cellroad); memset(claim, 0, sizeof claim); ptop = 0;
+    route_costs(); memset(cellroad, 0, sizeof cellroad); memset(claim, 0, sizeof claim); memset(planned, 0, sizeof planned); ptop = 0;
     for (int k = 0; k < MAXJOB; k++) JOB[k].active = 0;
     for (int g = 0; g < NG; g++) price[g] = GOODBASE[g];
 }
@@ -1270,8 +1271,9 @@ static void team_reset(Team *t, int start) {
 static float enter_cost(const Job *j, int jid, int c) {
     float base = mcost[j->mode][c];
     if (base >= 1e8f) return base;
-    float f = cellroad[c] ? 0.3f : 1.0f;
-    if (claim[c] & ~(1u << jid)) f *= 1.6f;
+    /* a built road, or a path another job has set out, is cheap to merge onto: traffic joins it */
+    float f = (cellroad[c] || planned[c]) ? 0.3f : 1.0f;
+    (void)jid;
     return base * f;
 }
 
@@ -1312,7 +1314,9 @@ static int route_surveyed(int r) {
 }
 
 static void finish_job(int jid) {
-    JOB[jid].active = 0;
+    Job *j = &JOB[jid];
+    if (j->stage == 1) for (int k = 0; k < j->len; k++) if (planned[j->path[k]]) planned[j->path[k]]--;
+    j->active = 0;
     for (int i = 0; i < NCELL; i++) claim[i] &= (unsigned char)~(1u << jid);
 }
 
@@ -1332,6 +1336,7 @@ static void job_path(Job *j, int m) {
     j->len = n0;
     for (int c = j->team[1].par[m]; c >= 0; c = j->team[1].par[c]) if (j->len < NCELL) j->path[j->len++] = c;
     j->cost = j->team[0].dist[m] + j->team[1].dist[m];
+    for (int k = 0; k < j->len; k++) if (planned[j->path[k]] < 255) planned[j->path[k]]++;
 }
 
 /* the job's two teams take turns to close cells, and each closed cell is claimed for the job */
