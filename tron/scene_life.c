@@ -40,7 +40,6 @@
 #define PANEL_FRAC  0.22f
 #define SEL_SECOND  0.4f           /* the second colour is consumed only if its selector is at least this */
 #define INTAKE      0.2f           /* fraction of the ground's colour drawn into the bag each tick, for eaten colours */
-#define LIKE_TOL    0.1f           /* genomes this close (mean normalised difference) are like each other */
 #define TM_GROUPS   12             /* like-recipe groups in the treemap; the rest of the organisms is one more tile */
 #define TM_SUB      6              /* populations shown inside each group; the rest of the group is one more tile */
 #define START_FRACTION 0.01f      /* sparse random start, placed after the terrain warm-up */
@@ -448,17 +447,23 @@ static Color shade(Color c, int i) {
                     (unsigned char)(c.b + (255 - c.b) * t), c.a };
 }
 
-/* Like populations share a rounded recipe: amounts within half a unit of each other group together. */
-static unsigned int rq(float v) { int r = (int)floorf(v + 0.5f); return (unsigned int)(r < 0 ? 0 : (r > 7 ? 7 : r)); }
-static unsigned int rkey(const Genome *g) {
-    unsigned int n = ((rq(g->need[0]) * 8u + rq(g->need[1])) * 8u + rq(g->need[2]));
-    unsigned int w = ((rq(g->waste[0]) * 8u + rq(g->waste[1])) * 8u + rq(g->waste[2]));
-    return n * 512u + w;
+/* Which colours a genome eats, and which it releases, as 3-bit masks (bit c = colour c). The
+   amounts do not matter, only which colours are involved. */
+static unsigned int in_mask(const Genome *g) {
+    unsigned int m = 0;
+    for (int c = 0; c < 3; c++) if (g->need[c] > 0.05f) m |= 1u << c;
+    return m;
+}
+static unsigned int out_mask(const Genome *g) {
+    unsigned int m = 0;
+    for (int c = 0; c < 3; c++) if (g->waste[c] > 0.05f) m |= 1u << c;
+    return m;
 }
 
-/* Like: the same rounded recipe, or genomes within LIKE_TOL of each other. */
+/* Like: the same colours in (which it eats) and the same types of colour out (which it
+   releases). Volumes do not matter. */
 static int like(const Genome *a, const Genome *b) {
-    return rkey(a) == rkey(b) || genome_dist(a, b) <= LIKE_TOL;
+    return in_mask(a) == in_mask(b) && out_mask(a) == out_mask(b);
 }
 
 static void update_species(void) {

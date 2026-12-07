@@ -18,11 +18,10 @@ Screen:
   in a colour that shows what the species eats, brighter when the organism has more energy.
 - **Side panel (22%):** two parts.
   - **Treemap** at the top: a square split into rectangles whose areas are proportional to
-    population. Like populations form a group box. Two populations are like if they have the same
-    rounded recipe, or their genomes are within 0.1 (mean normalised channel difference) of the
-    group's first population. Inside each group box, its populations are a smaller treemap in
-    shaded colours. The 12 largest groups are drawn; the rest of the organisms are one grey tile.
-    The count of all organisms is shown under it.
+    population. Like populations form a group box. Two populations are like if they eat the same
+    colours and release the same colours (volumes do not matter). Inside each group box, its
+    populations are a smaller treemap in shaded colours. The 12 largest groups are drawn; the rest
+    of the organisms are one grey tile. The count of all organisms is shown under it.
   - **Species rows** for species with at least 5 members, largest first: a swatch, the count, a
     **conversion icon**, and the energy gained per conversion in brackets, e.g. `(+3.2)`. The icon
     reads like "3 blue and 2 red make 4 green": a box of need strips, an arrow, and a box of waste
@@ -182,6 +181,7 @@ spawned, so the world never stays dead.
   chains return: blue eaters release red and green. Red-only eaters are no longer viable (see Derivation).
 - [x] Reproduction needs no mate; with a similar mate nearby, the cost halves (crossover child).
 - [x] A mutation starts a new population (population id); a plain copy keeps the parent's id.
+- [x] Like means the same colours eaten and the same colours released (volumes ignored).
 - [x] Five-channel genome (selectors, amounts, efficiency, pass-through). Need and waste are derived,
   and the population list shows the five channels as bars (R, G, B selectors; amount 1 and 2;
   efficiency; pass-through). Intake is now a fixed 0.2 for eaten colours, so it is no longer a gene.
