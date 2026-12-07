@@ -17,15 +17,16 @@
 #define NCELLS      (GW * GH)
 #define TICK_SECS   0.05f          /* 20 ticks per second */
 #define MAX_TICKS   10             /* per frame, so a slow frame cannot stall the scene */
-#define DIFFUSE     0.15f
+#define DIFFUSE     0.15f         /* green and blue spread this fraction per tick (0.25 is the stability limit) */
+#define DIFFUSE_RED 0.24f         /* red spreads more (just under the 0.25 stability limit) */
 #define DECAY       0.002f         /* fraction of the green and blue ground lost per tick */
 #define DECAY_RED   0.001f         /* red fades more slowly (was 0.002) */
 #define UPKEEP      0.2f           /* energy an organism loses per tick */
 #define CHILD_ENERGY 4.0f          /* energy a newborn starts with; the parent pays the same */
 #define SOURCE_EDGE 3.0f           /* green on the top row, blue on the bottom row, per tick */
-#define VENT_RED    15.0f          /* red added per tick at a vent at full strength (vents pulse, see VENT_PERIOD) */
-#define NVENTS      64             /* red vents: stepping stones across the void (was 16) */
-#define VENT_PERIOD 60.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase */
+#define VENT_RED    300.0f         /* red added per tick at a vent at full strength (was 30: ten times stronger) */
+#define NVENTS      32             /* red vents: stepping stones across the void (was 64) */
+#define VENT_PERIOD 20.0f          /* seconds for one on-off pulse of a vent; each vent has its own phase (was 60) */
 #define SEED_EVERY  20             /* ticks between random newcomers */
 #define SEED_FRACTION 0.05f        /* newcomers only while the grid is this empty */
 #define DISPERSE_R  3              /* a child lands on an empty cell within this many cells of its parent */
@@ -388,7 +389,7 @@ static void world_tick(void) {
             float here = g_ground[c][ch];
             float sum = 0;
             for (int d = 0; d < 4; d++) sum += g_ground[nb4[d]][ch];
-            float v = here + DIFFUSE * (sum - 4.0f * here);
+            float v = here + (ch == 0 ? DIFFUSE_RED : DIFFUSE) * (sum - 4.0f * here);
             g_scratch[c][ch] = clampf(v * (1.0f - (ch == 0 ? DECAY_RED : DECAY)), 0.0f, 255.0f);
         }
     }
@@ -667,6 +668,7 @@ static void draw_strips(const float *amt, float x, float y, float h, float unit,
    selector R, G, B (element colours), amount 1, amount 2 (white), efficiency (cyan) and
    pass-through (yellow). A bar is drawn from the bottom of a dark slot. */
 static float draw_channel_bars(const Genome *g, float x, float y, float h) {
+    /* h is the full slot height; callers pass a smaller one so the rows can be tighter */
     float vals[7] = {
         g->sel[0], g->sel[1], g->sel[2],
         (g->amt[0] - AMT_MIN) / (AMT_MAX - AMT_MIN),
@@ -762,7 +764,7 @@ static void life_draw(float t) {
     float cy1 = cy0 + side;
 
     /* species rows */
-    float row_h = fs * 1.9f;
+    float row_h = fs * 1.5f;
     int footer_h = (int)(fs * 1.6f);
     int y = (int)cy1 + fs * 2 + 4;
     int total = 0;                                   /* species that qualify to be listed */
@@ -782,7 +784,7 @@ static void life_draw(float t) {
         int gw2 = MeasureText(gain, (int)(fs * 0.75f));
         DrawText(gain, (int)(pr - gw2), y + fs / 4 + fs / 8, (int)(fs * 0.75f), (Color){ 150, 200, 170, 255 });
         float bx0 = px + fs + 6 + cw + 8;
-        float bars_w = draw_channel_bars(&sp->rep, bx0, y + fs / 4, fs);
+        float bars_w = draw_channel_bars(&sp->rep, bx0, y + fs / 5, fs * 0.6f);
         float ix = bx0 + bars_w + 6, iend = pr - gw2 - 8;
         float unit = fs * 0.45f;
         if (!draw_icon(&sp->rep, ix, y + fs / 4, fs, unit, fs * 0.8f, iend - ix)) {

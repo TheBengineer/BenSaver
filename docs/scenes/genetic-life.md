@@ -40,9 +40,10 @@ vertically where the aspect ratio does not match.
 Each pixel holds R, G, B amounts (0 to 255). Each tick:
 
 - **Sources:** green is added along the top row (3 per tick per pixel), blue along the bottom row
-  (3 per tick per pixel). Red comes from 64 random vents. Each vent pulses on and off slowly: its
-  strength is a sine over a 60 s period, with its own random phase, between 0 and 15 per tick.
-- **Diffusion:** each channel moves toward the average of its four neighbours at rate 0.15. The grid
+  (3 per tick per pixel). Red comes from 32 random vents. Each vent pulses on and off: its
+  strength is a sine over a 20 s period, with its own random phase, between 0 and 300 per tick.
+- **Diffusion:** green and blue move toward the average of their four neighbours at rate 0.15; red
+  spreads faster, at 0.24. The grid
   edge reflects (no neighbour there).
 - **Decay:** green and blue lose 0.2% per tick; red loses 0.1% per tick (red fades more slowly).
 
