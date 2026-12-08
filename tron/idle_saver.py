@@ -20,6 +20,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAUNCHER = os.path.join(HERE, "screensaver.sh")
+LOG_FILE = os.path.join(os.path.expanduser("~"), ".cache", "bensaver", "idle_saver.log")
 
 # Apps that play sound without the user watching anything. Override with --ignore-app.
 DEFAULT_IGNORE = ["Claude", "ALSA plug-in [onair]"]
@@ -56,30 +57,43 @@ def idle_ms(xss, dpy, root, info):
     return info.contents.idle
 
 
+def log(msg):
+    """Append a timestamped line to LOG_FILE. Logging never stops the saver."""
+    try:
+        os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+        with open(LOG_FILE, "a") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
 def media_playing(ignore):
-    """True if an app other than the ignored ones has an uncorked (playing) audio stream."""
+    """Name of the first app, other than the ignored ones, with an uncorked (playing) audio
+    stream; None if there is none."""
     try:
         out = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True,
                              text=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
-        return False                      # no pactl: nothing to check, idle rules apply
+        return None                       # no pactl: nothing to check, idle rules apply
     for block in out.split("Sink Input #")[1:]:
         if "Corked: no" not in block:
             continue
         m = re.search(r'application\.name = "(.*)"', block)
         app = m.group(1) if m else ""
         if app not in ignore:
-            return True
-    return False
+            return app or "unnamed stream"
+    return None
 
 
-def stop(child):
+def stop(child, reason=""):
     if child and child.poll() is None:
         try:
             os.killpg(child.pid, signal.SIGTERM)   # the launcher restores the desktop on TERM
             child.wait(timeout=10)
         except (ProcessLookupError, subprocess.TimeoutExpired):
             pass
+        if reason:
+            log(f"saver stopped: {reason}")
 
 
 def main():
@@ -93,27 +107,32 @@ def main():
 
     xss, dpy, root, info = open_display()
     child = None
-    media = False
+    media = None
     media_checked = 0.0
+    log(f"idle_saver started (threshold {args.idle_seconds:.0f}s, ignoring {ignore})")
     try:
         while True:
             idle = idle_ms(xss, dpy, root, info)
             running = child is not None and child.poll() is None
             now = time.monotonic()
+            if child is not None and not running:
+                log(f"saver exited on its own (exit code {child.returncode}, idle {idle // 1000}s)")
+                child = None
             if now - media_checked >= MEDIA_CHECK_SECONDS:
                 media = media_playing(ignore)
                 media_checked = now
             if running and idle < 1000:          # any input: stop the saver
-                stop(child)
+                stop(child, f"input detected (idle reset to {idle} ms)")
                 child = None
             elif running and media:              # a video or song started: stop the saver
-                stop(child)
+                stop(child, f"audio playing from '{media}'")
                 child = None
             elif not running and idle >= threshold_ms and not media:
                 child = subprocess.Popen([LAUNCHER], start_new_session=True)
+                log(f"saver started (idle {idle // 1000}s)")
             time.sleep(1.0 if not running else 0.5)
     finally:
-        stop(child)
+        stop(child, "idle_saver exiting")
 
 
 if __name__ == "__main__":
