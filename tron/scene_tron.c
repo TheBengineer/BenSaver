@@ -52,7 +52,6 @@
 #define CROSS_NEAR      4       /* nearest threads a new thread considers for cross-strands */
 #define CROSS_CHANCE   0.6f    /* chance per nearby thread that a cross-strand is made */
 #define CROSS_MAX       6       /* most strands one thread takes on */
-#define COMMIT_CROSS    0.4f    /* chance a commit also strands the thread to its neighbours */
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
 #define FADE_SECS       3.0f
 #define PI_F            3.14159265f
@@ -346,7 +345,7 @@ static void spider_commit(Spider *s) {
     int top = add_node(V3(s->pos.x + randf(-0.3f, 0.3f), 0, s->pos.z + randf(-0.3f, 0.3f)), 1);
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
-    if (randf(0, 1) < COMMIT_CROSS) cross_link(s->thread);   /* occasionally strand it again */
+    cross_link(s->thread);                   /* every commit tries the neighbours; each strand is still chancy */
     s->timer = next_commit_delay();
     if (t->energy >= 1.0f) {                 /* fed by the bead: commit quickly */
         t->energy -= 1.0f;
