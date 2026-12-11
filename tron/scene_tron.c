@@ -46,8 +46,13 @@
 #define THREAD_BASE     4      /* threads allowed right away, so the web starts out populated */
 #define THREAD_RATE     0.02f    /* extra threads allowed per second: about one every 100 seconds */
 #define THREAD_MIN      4       /* lower bound: at least this many threads are always allowed */
-#define DRAG_CHANCE     0.4f    /* chance a finished spider drags a strand to its next thread */
+#define DRAG_CHANCE     0.7f    /* chance a finished spider drags a strand to its next thread */
 #define DRAG_RADIUS     12.0f
+#define CROSS_RADIUS    16.0f   /* how far a cross-strand reaches across the plane */
+#define CROSS_NEAR      4       /* nearest threads a new thread considers for cross-strands */
+#define CROSS_CHANCE   0.6f    /* chance per nearby thread that a cross-strand is made */
+#define CROSS_MAX       6       /* most strands one thread takes on */
+#define COMMIT_CROSS    0.4f    /* chance a commit also strands the thread to its neighbours */
 #define CYCLE_SECS      600.0f  /* 10 minutes, then fade out and restart */
 #define FADE_SECS       3.0f
 #define PI_F            3.14159265f
@@ -130,6 +135,53 @@ static void add_edge(int a, int b) {
     e->rest = Vector3Distance(g_nodes[a].p, g_nodes[b].p);
 }
 
+/* a sagging strand between two existing nodes, through one free midpoint node */
+static void join_nodes(int a, int b) {
+    Vector3 pa = g_nodes[a].p, pb = g_nodes[b].p;
+    float sag = 1.0f + 0.3f * Vector3Distance(pa, pb);
+    Vector3 m = V3((pa.x + pb.x) * 0.5f, clampf((pa.y + pb.y) * 0.5f - sag, -WEB_DEPTH + 1, 0),
+                   (pa.z + pb.z) * 0.5f);
+    int mid = add_node(m, 0);
+    add_edge(a, mid);
+    add_edge(mid, b);
+}
+
+static int top_node(int ti) {
+    return g_threads[ti].nodes[g_threads[ti].count - 1];
+}
+
+/* strands a thread to the nearest other open-ish threads on the plane, so the web knots up */
+static void cross_link(int ti) {
+    if (g_threads[ti].links >= CROSS_MAX) return;
+    if (g_nnodes + 1 >= NODE_CAP || g_nedges + 2 > EDGE_CAP) return;
+    Vector3 c = g_nodes[top_node(ti)].p;
+    int near[CROSS_NEAR];
+    float nd[CROSS_NEAR];
+    for (int k = 0; k < CROSS_NEAR; k++) { near[k] = -1; nd[k] = 1e30f; }
+    for (int j = 0; j < g_nthreads; j++) {
+        if (j == ti || g_threads[j].links >= CROSS_MAX) continue;
+        Vector3 p = g_nodes[top_node(j)].p;
+        float dx = p.x - c.x, dz = p.z - c.z;
+        float d = dx * dx + dz * dz;
+        if (d > CROSS_RADIUS * CROSS_RADIUS) continue;
+        for (int k = 0; k < CROSS_NEAR; k++) {   /* insert into the sorted nearest list */
+            if (d < nd[k]) {
+                for (int m = CROSS_NEAR - 1; m > k; m--) { near[m] = near[m - 1]; nd[m] = nd[m - 1]; }
+                near[k] = j; nd[k] = d;
+                break;
+            }
+        }
+    }
+    for (int k = 0; k < CROSS_NEAR; k++) {
+        if (near[k] < 0 || g_threads[ti].links >= CROSS_MAX) break;
+        if (g_nnodes + 1 >= NODE_CAP || g_nedges + 2 > EDGE_CAP) break;
+        if (randf(0, 1) >= CROSS_CHANCE) continue;
+        join_nodes(top_node(ti), top_node(near[k]));
+        g_threads[ti].links++;
+        g_threads[near[k]].links++;
+    }
+}
+
 /* starts a thread with a pinned top node; counts against the cycle budget */
 static int new_thread(int top) {
     Thread *t = &g_threads[g_nthreads];
@@ -197,8 +249,7 @@ static void spider_go_open(Spider *s) {
     if (best < 0) {                          /* nothing open: start a new thread, within the hard cap */
         if (g_cycle_threads < THREAD_BUDGET && g_nthreads < THREAD_CAP) {
             s->force_new = 1;
-            s->resume = -1;
-            s->drag_from = -1;
+            s->resume = -1;                  /* keeps any drag strand: it joins the new thread on arrival */
             s->target = random_plane_point();
             s->state = S_WALK;
             return;
@@ -208,8 +259,7 @@ static void spider_go_open(Spider *s) {
     }
     Vector3 top = g_nodes[g_threads[best].nodes[g_threads[best].count - 1]].p;
     g_threads[best].owner = me;
-    s->resume = best;
-    s->drag_from = -1;
+    s->resume = best;                        /* keeps any drag strand: it joins this thread on arrival */
     s->target = V3(top.x, 0, top.z);
     s->state = S_WALK;
 }
@@ -235,6 +285,11 @@ static void spider_arrive(Spider *s) {
         s->thread = s->resume;
         s->resume = -1;
         deposit(s, s->thread);
+        if (s->drag_from >= 0 && s->drag_from != top_node(s->thread)) {   /* the carried strand lands here */
+            join_nodes(s->drag_from, top_node(s->thread));
+            g_threads[s->prev].links++;
+            g_threads[s->thread].links++;
+        }
         s->drag_from = -1;
         s->timer = next_commit_delay();
         s->state = S_WORK;
@@ -243,7 +298,6 @@ static void spider_arrive(Spider *s) {
     int may_new = thread_allowed() || (s->force_new && g_cycle_threads < THREAD_BUDGET);
     s->force_new = 0;
     if (!may_new) {                          /* another spider took the last slot */
-        s->drag_from = -1;
         spider_go_open(s);
         return;
     }
@@ -253,18 +307,12 @@ static void spider_arrive(Spider *s) {
     deposit(s, s->thread);
 
     if (s->drag_from >= 0) {                             /* join the strand to the old thread */
-        Vector3 a = g_nodes[s->drag_from].p;
-        Vector3 b = g_nodes[top].p;
-        float sag = 1.0f + 0.3f * Vector3Distance(a, b);
-        Vector3 m = V3((a.x + b.x) * 0.5f, clampf((a.y + b.y) * 0.5f - sag, -WEB_DEPTH + 1, 0),
-                       (a.z + b.z) * 0.5f);
-        int mid = add_node(m, 0);
-        add_edge(s->drag_from, mid);
-        add_edge(mid, top);
+        join_nodes(s->drag_from, top);
         g_threads[s->prev].links++;          /* the strand joins two threads */
         g_threads[s->thread].links++;
         s->drag_from = -1;
     }
+    cross_link(s->thread);                               /* and to the neighbouring threads */
     s->timer = randf(0.5f, 1.5f);
     s->state = S_WORK;
 }
@@ -298,6 +346,7 @@ static void spider_commit(Spider *s) {
     int top = add_node(V3(s->pos.x + randf(-0.3f, 0.3f), 0, s->pos.z + randf(-0.3f, 0.3f)), 1);
     add_edge(old_top, top);
     t->nodes[t->count++] = top;
+    if (randf(0, 1) < COMMIT_CROSS) cross_link(s->thread);   /* occasionally strand it again */
     s->timer = next_commit_delay();
     if (t->energy >= 1.0f) {                 /* fed by the bead: commit quickly */
         t->energy -= 1.0f;
