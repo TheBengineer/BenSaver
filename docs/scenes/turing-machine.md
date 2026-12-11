@@ -34,19 +34,21 @@ program is picked at random at boot and each halt moves on to the next one in th
 | Busy Beaver 2 (Rado 1962) | A, B | 4 ones, halts after 6 steps | simulation |
 | Busy Beaver 3 (Lin & Rado 1965) | A, B, C | 6 ones, halts after 13 steps | simulation |
 | Busy Beaver 4 (Brady 1983) | A, B, C, D | 13 ones, halts after 107 steps | simulation |
-| Wanderer (found by search) | A, B, C | never halts; 40+ ones after 2000 steps | random search |
+| Five-state halter (found by search) | A, B, C, D, E | 8 ones, halts after 30 steps | simulation |
+| Five-state wanderer (found by search) | A, B, C, D, E | never halts in 30000 steps; 15 ones; tape width 26 | simulation |
 
 Tables, as `read 0 / read 1`, each entry `write move next`:
 
 ```
-Busy Beaver 2:  A: 1R B / 1L B     B: 1L A / 1R HALT
-Busy Beaver 3:  A: 1R B / 1L C     B: 1L A / 1R B     C: 1L B / 1R HALT
-Busy Beaver 4:  A: 1R B / 1L B     B: 1L A / 0L C     C: 1R HALT / 1L D     D: 1R D / 0R A
-Wanderer:       A: 0R B / 1L A     B: 1R C / 1L B     C: 1R B / 1L A
+Busy Beaver 2:    A: 1R B / 1L B     B: 1L A / 1R HALT
+Busy Beaver 3:    A: 1R B / 1L C     B: 1L A / 1R B     C: 1L B / 1R HALT
+Busy Beaver 4:    A: 1R B / 1L B     B: 1L A / 0L C     C: 1R HALT / 1L D     D: 1R D / 0R A
+Five-state halter:  A: 1R E / 0L A     B: 0R A / 0L C     C: 1L B / 1L A     D: 1L B / 1R HALT     E: 1R D / 1R A
+Five-state wanderer: A: 1L C / 0R C     B: 0R A / 1L E     C: 1R A / 0R D     D: 0L E / 1L D     E: 1L B / 0L B
 ```
 
-Busy beavers are the classic halting machines that write the most 1s for their state count. The
-Wanderer is one of a random search's results, not a classic.
+Busy beavers are the classic halting machines that write the most 1s for their state count. The two
+five-state machines are results of a random search, not classics.
 
 When a program halts it shows HALT for 3 seconds, then the next program starts on a blank tape.
 

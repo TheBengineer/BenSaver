@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_STATES   4
+#define MAX_STATES   5
 #define HALT_STATE  -1          /* next-state value that stops the machine */
 #define TAPE_LEN    4096           /* power of two: the tape wraps, indices are masked */
 #define TAPE_MASK   (TAPE_LEN - 1)
@@ -23,7 +23,8 @@
 #define BLOCK_H     0.5f
 #define SEP_X       (BLOCK_W * 1.35f)   /* centres closer than this in x and y count as overlapping */
 #define SEP_Y       (BLOCK_H * 1.7f)
-#define ZOOM_FRAC   0.30f       /* pixels per layout unit, as a fraction of the smaller screen side */
+#define ZOOM_FRAC   0.20f       /* pixels per layout unit, as a fraction of the smaller screen side */
+#define FIT_FRAC    0.90f       /* the whole state graph must fit this fraction of the view */
 #define LAYOUT_ITERS 300
 #define SCENE_SECS  240.0f
 
@@ -45,14 +46,22 @@ static const Program PROGRAMS[] = {
         { { 1, -1, 0 }, { 0, -1, 2 } },
         { { 1, +1, HALT_STATE }, { 1, -1, 3 } },
         { { 1, +1, 3 }, { 0, +1, 0 } } } },
-    { "Wanderer (found by search): never halts", 3,
-      { { { 0, +1, 1 }, { 1, -1, 0 } },
-        { { 1, +1, 2 }, { 1, -1, 1 } },
-        { { 1, +1, 1 }, { 1, -1, 0 } } } },
+    { "Five-state halter (found by search): 8 ones, halts", 5,
+      { { { 1, +1, 4 }, { 0, -1, 0 } },
+        { { 0, +1, 0 }, { 0, -1, 2 } },
+        { { 1, -1, 1 }, { 1, -1, 0 } },
+        { { 1, -1, 1 }, { 1, +1, HALT_STATE } },
+        { { 1, +1, 3 }, { 1, +1, 0 } } } },
+    { "Five-state wanderer (found by search): 15 ones, never halts", 5,
+      { { { 1, -1, 2 }, { 0, +1, 2 } },
+        { { 0, +1, 0 }, { 1, -1, 4 } },
+        { { 1, +1, 0 }, { 0, +1, 3 } },
+        { { 0, -1, 4 }, { 1, -1, 3 } },
+        { { 1, -1, 1 }, { 0, -1, 1 } } } },
 };
 #define NPROGRAMS ((int)(sizeof PROGRAMS / sizeof PROGRAMS[0]))
 
-static const char *STATE_NAMES = "ABCD";
+static const char *STATE_NAMES = "ABCDE";
 
 /* ---- run state ---- */
 static int   g_prog;                       /* index into PROGRAMS */
@@ -252,6 +261,15 @@ static void turing_draw(float t) {
     int tape_h = (int)fminf(fmaxf(H * 0.2f, 80.0f), 220.0f);
     int up_h = H - tape_h;
     float zoom = fminf((float)W, (float)up_h) * ZOOM_FRAC;   /* pixels per layout unit */
+    {   /* zoom out further if the whole state graph would not fit the view */
+        float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+        for (int i = 0; i <= p->nstates; i++) {
+            x0 = fminf(x0, g_node[i].x - BLOCK_W * 0.5f); x1 = fmaxf(x1, g_node[i].x + BLOCK_W * 0.5f);
+            y0 = fminf(y0, g_node[i].y - BLOCK_H * 0.5f); y1 = fmaxf(y1, g_node[i].y + BLOCK_H * 0.5f);
+        }
+        float fit = fminf(W * FIT_FRAC / (x1 - x0), up_h * FIT_FRAC / (y1 - y0));
+        zoom = fminf(zoom, fit);
+    }
 
     /* ---- upper view: state graph ---- */
     Camera2D cam = { 0 };
